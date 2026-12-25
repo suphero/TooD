@@ -2,6 +2,10 @@
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
 
+bool tood_mac_visible(void);
+// The window is closed, and its Dock icon or a notification was clicked.
+static BOOL wanted;
+
 static NSMutableArray<NSData *> *replies;
 static NSString *tapped;
 static NSData *asked;
@@ -37,12 +41,43 @@ static NSURL *file(void) {
          withCompletionHandler:(void (^)(void))done {
     (void)center;
     NSString *task = response.notification.request.identifier;
-    dispatch_async(dispatch_get_main_queue(), ^{ tapped = task; [NSApp activateIgnoringOtherApps:YES]; });
+    dispatch_async(dispatch_get_main_queue(), ^{ tapped = task; [NSApp activateIgnoringOtherApps:YES]; wanted = !tood_mac_visible(); });
     done();
 }
 @end
 
 static TooDNotes *notes;
+static id awake;
+
+static NSWindow *mainWindow(void) {
+    for (NSWindow *w in NSApp.windows) if (w.styleMask & NSWindowStyleMaskTitled && w.styleMask & NSWindowStyleMaskResizable) return w;
+    return nil;
+}
+
+// Blood's own handler treats Quit like closing the window, which here only hides it. Every change is
+// saved before the next event is read, so the app can end at once, also when the Mac shuts down.
+@interface TooDLife : NSObject <NSApplicationDelegate>
+@property(nonatomic) id<NSApplicationDelegate> blood;
+@end
+
+@implementation TooDLife
+- (BOOL)respondsToSelector:(SEL)which { return [super respondsToSelector:which] || [self.blood respondsToSelector:which]; }
+- (id)forwardingTargetForSelector:(SEL)which { return [self.blood respondsToSelector:which] ? self.blood : nil; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app { (void)app; return NSTerminateNow; }
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)any { (void)app; wanted = !any; return any; }
+@end
+
+static TooDLife *life;
+
+static void takeOver(void) {
+    if (life || !NSApp.delegate) return;
+    life = [TooDLife new];
+    life.blood = NSApp.delegate;
+    NSApp.delegate = life;
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray)
+        for (NSMenuItem *item in top.submenu.itemArray)
+            if (item.action == NSSelectorFromString(@"cmdQuit:")) { item.target = NSApp; item.action = @selector(terminate:); }
+}
 
 // Notifications need an app bundle; a bare program would crash asking for them.
 static UNUserNotificationCenter *center(void) {
@@ -66,8 +101,22 @@ void tood_mac_start(void) {
     replies = [NSMutableArray new];
     notes = [TooDNotes new];
     center().delegate = notes;
+    // Without this macOS slows the app down until it no longer syncs while the window is closed. The Mac may still sleep.
+    awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"Syncing tasks"];
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                                                 usingBlock:^(NSNotification *note) { (void)note; retry(); }];
+}
+
+bool tood_mac_visible(void) {
+    NSWindow *w = mainWindow();
+    return !w || w.visible;
+}
+
+bool tood_mac_wanted(void) {
+    takeOver();
+    BOOL yes = wanted;
+    wanted = NO;
+    return yes;
 }
 
 // The setting itself: the app's own appearance follows the look chosen in TooD.

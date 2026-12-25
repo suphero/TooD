@@ -84,7 +84,7 @@ Days are counted from 1 January 1970, so 20812 is 25 December 2026.
 
 ## Limits
 
-- On iPhone, TooD also syncs when you leave it, and now and then while it is closed, when iOS allows it. On Android and the Mac it syncs only while it is open.
-- On the Mac: ⌘N adds a task, ⌘1 to ⌘4 change the page, ⌘, opens Settings and ⌘R syncs. Closing the window quits the app; reminders still come.
+- On iPhone, TooD also syncs when you leave it, and now and then while it is closed, when iOS allows it. On Android it syncs only while it is open.
+- On the Mac: ⌘N adds a task, ⌘1 to ⌘4 change the page, ⌘, opens Settings and ⌘R syncs. Closing the window leaves TooD running and syncing once a minute; its Dock icon brings the window back, and ⌘Q quits.
 - There are no shared lists, comments or attachments.
 - Blood labels its cryptography as unaudited. Here, HTTPS and the token check are done by the phones and Cloudflare, not by Blood.

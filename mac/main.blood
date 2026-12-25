@@ -1,9 +1,12 @@
-/// The Mac window. The app is `../mac.blood`; files, the network and notifications are in `host.m`.
+/// The Mac window. Closing it only hides it, so that syncing goes on; Quit ends the app. The app is `../mac.blood`; files, the network and notifications are in `host.m`.
 namespace tood_mac
 
 extern service Native {
     fn start() = "tood_mac_start"
     fn dark() -> bool = "tood_mac_dark"
+    /// Whether the window can be seen, and whether the person asked for it back since the last call.
+    fn visible() -> bool = "tood_mac_visible"
+    fn wanted() -> bool = "tood_mac_wanted"
     /// These copy into `out` when it fits and return the size; a larger size means "call again".
     fn load(mut out: [u8]) -> u64 = "tood_mac_load"
     fn reply(mut out: [u8]) -> u64 = "tood_mac_reply"
@@ -26,6 +29,10 @@ priv fn read(from: (mut [u8]) -> u64) -> str {
 /// What the window does not do by itself: saving, syncing and reminders. True if it has to be drawn again.
 priv fn between(mut m: tood_app.Mac, mut told: str, now_s: u64) -> bool needs { Native, std.sys.Clock } {
     let again = m.notice(tood_app.local_day(), Native.dark())
+    if !m.is_shown() || Native.wanted() {
+        m.show(!m.is_shown())
+        again = true
+    }
     let reply = read() { mut out => Native.reply(mut out) }
     if !reply.is_empty() {
         m.answer(reply)
@@ -36,7 +43,7 @@ priv fn between(mut m: tood_app.Mac, mut told: str, now_s: u64) -> bool needs { 
         m.open_task(task)
         again = true
     }
-    let request = m.request(now_s)
+    let request = m.request(now_s, Native.visible())
     if !request.is_empty() { Native.send(std.bytes.of_str(request)) }
     if m.unsaved() is .Some(json) { if Native.save(std.bytes.of_str(json)) { m.saved() } }
     let counts = m.counts()
@@ -62,13 +69,17 @@ pub fn main() -> u8 {
         while r.next(
             mut m,
             { m, mut sh => sh.window_with(ui.app.MAIN, "TooD", ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size.new(480.0, 780.0), min: .Some(ui.app.Size.new(380.0, 520.0)) }
+                kind: .Standard { initial_size: ui.app.Size.new(480.0, 780.0), min: .Some(ui.app.Size.new(380.0, 520.0)), close: .Hide, visible: m.is_shown() }
                 theme: if m.is_dark() { .Dark } else { .Light }
             }) },
             { _id, m, mut v => m.draw(mut v) },
             { mut m, move msg, mut cmds => m.update(msg, mut cmds) },
         ) {
-            if between(mut m, mut told, clock.elapsed_ms() / 1000 + 1) { r.invalidate_all() }
+            if between(mut m, mut told, clock.elapsed_ms() / 1000 + 1) {
+                r.invalidate_all()
+                r.wake_now()
+            }
+            r.set_idle_wait_ms(if Native.visible() { 250 } else { 1000 })
             if r.find_slot(ui.app.MAIN) is .Some(ix) {
                 let now = r.now_ns()
                 if r.take_slot(ix) is .Some(slot) {
@@ -77,8 +88,6 @@ pub fn main() -> u8 {
                 }
             }
         }
-        // Closing the window ends the app; the last change may not have been saved yet.
-        let _ = between(mut m, mut told, clock.elapsed_ms() / 1000 + 1)
     }
     0
 }

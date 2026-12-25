@@ -3,7 +3,13 @@ namespace tood_app
 
 pub struct Mac {
     app: TooD
+    /// Off for one turn brings a closed window back.
+    shown: bool = true
+    synced_at: u64 = 0
 }
+
+/// How often a closed window looks for news, in seconds. An open one follows sync.blood.
+const CLOSED_EVERY_S: u64 = 60
 
 pub fn Mac.open(json: str, today: i64, random: u64, dark: bool) -> Mac {
     let app = TooD.open(json, today, random)
@@ -47,8 +53,15 @@ pub fn Mac.follow(mut m: Mac, mut w: ui.Scene<Msg>, now_ns: u64) -> bool {
     m.app.rise(mut w, now_ns, false)
 }
 
-/// The next request to the server as JSON, or nothing.
-pub fn Mac.request(mut m: Mac, now_s: u64) -> str {
+pub fn Mac.is_shown(m: Mac) -> bool { m.shown }
+
+pub fn Mac.show(mut m: Mac, on: bool) { m.shown = on }
+
+/// The next request to the server as JSON, or nothing. `open` is whether the window can be seen.
+pub fn Mac.request(mut m: Mac, now_s: u64, open: bool) -> str {
+    let news = m.app.store.tasks.any { t => t.edit > 0 }
+    if !open && !news && now_s.saturating_sub(m.synced_at) < CLOSED_EVERY_S { return "" }
+    m.synced_at = now_s
     m.app.ask(now_s)
     m.app.take_outbox()
 }
@@ -69,6 +82,17 @@ pub fn Mac.counts(m: Mac) -> Vec<i32> {
     let all: Vec<i32> = [m.app.today.to_i32()]
     for i in 0..DAYS_AHEAD { all.push(m.app.count_on(i).to_i32()) }
     all
+}
+
+test "a closed window still syncs, once a minute or as soon as there is something to send" {
+    let m = Mac.open("", 20812, 5, true)
+    assert m.app.pair("https://tood.example.dev 0123456789abcdef0123456789abcdef")
+    assert !m.request(100, true).is_empty()
+    m.answer("200{\"seen\":1}")
+    assert m.request(130, false).is_empty() && !m.request(160, false).is_empty()
+    m.answer("200{\"seen\":1}")
+    m.app.store.put(tood.Task { id: 9, title: "x" })
+    assert !m.request(170, false).is_empty()
 }
 
 test "the Dock number counts today and late tasks, and tomorrow's after midnight" {
