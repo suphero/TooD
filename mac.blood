@@ -1,0 +1,78 @@
+/// The app on the Mac: TooD's shared screens with keyboard shortcuts. `mac/main.blood` puts it in a window.
+namespace tood_app
+
+pub struct Mac {
+    app: TooD
+}
+
+pub fn Mac.open(json: str, today: i64, random: u64, dark: bool) -> Mac {
+    let app = TooD.open(json, today, random)
+    app.device = "Mac"
+    // The window's own buttons are drawn over the page.
+    app.top = 36.0
+    app.phone_look(dark)
+    Mac { app }
+}
+
+pub fn Mac.draw(m: Mac, mut v: ui.View<Msg>) {
+    let command = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'n' }, command, .Add)
+    v.key(.Char { ch: 'r' }, command, .SyncNow)
+    v.key(.Char { ch: ',' }, command, .OpenSettings)
+    v.key(.Char { ch: '1' }, command, .Show(.Today))
+    v.key(.Char { ch: '2' }, command, .Show(.Upcoming))
+    v.key(.Char { ch: '3' }, command, .Show(.Projects))
+    v.key(.Char { ch: '4' }, command, .Show(.Search))
+    if m.app.inside() && !m.app.popup { v.key(.Escape, ui.Mods {}, .Back) }
+    ui.App.draw(m.app, mut v)
+}
+
+pub fn Mac.update(mut m: Mac, msg: Msg, mut cmds: ui.Cmds<Msg>) { m.app.update(msg, mut cmds) }
+
+pub fn Mac.is_dark(m: Mac) -> bool { m.app.paint.dark }
+
+/// Takes in what changed outside the window. True if it has to be drawn again.
+pub fn Mac.notice(mut m: Mac, today: i64, dark: bool) -> bool {
+    if m.app.today == today && m.app.phone_dark == dark { return false }
+    m.app.today = today
+    m.app.phone_look(dark)
+    true
+}
+
+/// Moves the list where the app wants it. True while it is still moving.
+pub fn Mac.follow(mut m: Mac, mut w: ui.Scene<Msg>, now_ns: u64) -> bool {
+    m.app.follow_jump(mut w)
+    m.app.follow_scroll(mut w)
+    if m.app.fit(w.scroll_of(list_id()), w.vp().h) { w.invalidate() }
+    m.app.rise(mut w, now_ns, false)
+}
+
+/// The next request to the server as JSON, or nothing.
+pub fn Mac.request(mut m: Mac, now_s: u64) -> str {
+    m.app.ask(now_s)
+    m.app.take_outbox()
+}
+
+pub fn Mac.answer(mut m: Mac, reply: str) { m.app.answer(reply) }
+
+pub fn Mac.open_task(mut m: Mac, id: str) { m.app.open_reminder(id) }
+
+/// The list to save, if it changed since the last time. A list that could not be read is never saved over.
+pub fn Mac.unsaved(m: Mac) -> Option<str> { if m.app.dirty && !m.app.broken { .Some(m.app.store.save()) } else { .None } }
+
+pub fn Mac.saved(mut m: Mac) { m.app.dirty = false }
+
+pub fn Mac.reminders(m: Mac) -> str { m.app.reminders() }
+
+pub fn Mac.count(m: Mac) -> u64 { m.app.count_on(0) }
+
+test "the Mac app saves only changes, and never over a list it could not read" {
+    let m = Mac.open("", 20812, 5, true)
+    assert m.is_dark() && m.unsaved().is_some()
+    m.saved()
+    assert m.unsaved().is_none()
+    assert !m.notice(20812, true) && m.notice(20813, false) && !m.is_dark()
+    let bad = Mac.open("not a list", 20812, 5, true)
+    bad.app.dirty = true
+    assert bad.unsaved().is_none()
+}

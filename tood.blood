@@ -67,6 +67,10 @@ pub struct TooD {
     paint: Paint = Paint {}
     phone_dark: bool = false
     can_glass: bool = false
+    /// What the texts call this device.
+    device: str = "phone"
+    /// The space above the page.
+    top: f32 = 8.0
     /// The section new tasks go to, or 0.
     section: u64 = 0
     sending: Option<tood.Changes> = Option.None
@@ -839,6 +843,9 @@ pub fn TooD.heading(a: TooD) -> str {
 }
 
 /// Draws the screen. `entry` declares the text field, keyed "draft", in the platform's own way.
+/// The space beside the page. In a wide window the page stays 680 points wide, in the middle.
+priv fn margin(w: f32) -> f32 { std.num.max<f32>(16.0, (w - 680.0) / 2.0) }
+
 pub fn TooD.view(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) -> ()) {
     let screen = v.style(ui.Style { bg: .Some(mist(a.paint)) })
     let title = words(mut v, 30.0, ui.FACE_SEMIBOLD, ink(a.paint))
@@ -846,7 +853,8 @@ pub fn TooD.view(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) -> ()) 
     let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
     let warn = words(mut v, 14.0, ui.FACE_REGULAR, plum(a.paint))
     v.stack("screen", ui.Box { h: .Fill, style: screen }) { mut v =>
-    v.col("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0 } }) { mut v =>
+    let side = margin(v.width())
+    v.col("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: side, top: a.top, right: side } }) { mut v =>
         if a.task != 0 || a.finished || a.settings || a.project.is_some() {
             v.row("head", ui.Box { h: .Fixed(48.0), gap: 4.0, align: .Center }) { mut v =>
                 icon_button(mut v, a.paint, "back", "Back", .Back, .Back)
@@ -939,7 +947,7 @@ priv fn TooD.popup_over(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) 
         v.rect("beside", ui.Box { h: .Fill, style: clear })
         v.on_click(.ClosePopup)
         v.decorative()
-        v.col("low", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+        v.col("low", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.xy(margin(v.width()) - 8.0, 8.0) }) { mut v =>
             v.col("panel", ui.Box { gap: 12.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 16.0 }, style: panel }) { mut v =>
                 v.describe_dialog()
                 v.key(.Enter, ui.Mods {}, .Submit)

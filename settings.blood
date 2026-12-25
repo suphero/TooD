@@ -52,7 +52,7 @@ pub fn TooD.settings_page(a: TooD, mut v: ui.View<Msg>) {
     let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
     part(mut v, a.paint, "Appearance") { mut v =>
         v.row("look", ui.Box { gap: 8.0 }) { mut v =>
-            choice(mut v, a.paint, "Like phone", a.store.look == LOOK_PHONE, .SetLook(LOOK_PHONE))
+            choice(mut v, a.paint, "Like ${a.device}", a.store.look == LOOK_PHONE, .SetLook(LOOK_PHONE))
             choice(mut v, a.paint, "Light", a.store.look == LOOK_LIGHT, .SetLook(LOOK_LIGHT))
             choice(mut v, a.paint, "Dark", a.store.look == LOOK_DARK, .SetLook(LOOK_DARK))
         }
@@ -74,14 +74,14 @@ pub fn TooD.settings_page(a: TooD, mut v: ui.View<Msg>) {
         }
         v.text("about", match a.store.early {
             NEVER => "No notifications."
-            0 => "For tasks with a time. If none appear, allow notifications for TooD in the phone's settings."
-            _ => "That long before a task with a time. If none appear, allow notifications for TooD in the phone's settings."
+            0 => "For tasks with a time. If none appear, allow notifications for TooD in the ${a.device}'s settings."
+            _ => "That long before a task with a time. If none appear, allow notifications for TooD in the ${a.device}'s settings."
         }, small)
     }
 
     part(mut v, a.paint, "Sync") { mut v =>
         if a.store.server.is_empty() {
-            v.text("about", "Your tasks are only on this phone.", small)
+            v.text("about", "Your tasks are only on this ${a.device}.", small)
             choice(mut v, a.paint, "Connect a server", a.pairing, .Pair)
         } else {
             let address = words(mut v, 17.0, ui.FACE_REGULAR, ink(a.paint))

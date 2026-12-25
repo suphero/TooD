@@ -1,6 +1,6 @@
 # TooD
 
-A small, fast task app for iPhone and Android, written in [Blood](https://github.com/anomalyco/blood). It comes with its own sync server, also written in Blood, that runs as a Cloudflare Worker.
+A small, fast task app for iPhone, Android and Mac, written in [Blood](https://github.com/anomalyco/blood). It comes with its own sync server, also written in Blood, that runs as a Cloudflare Worker.
 
 The app draws its own screen on the GPU. Both phones share the same Blood code for the tasks, the pages and the sync rules; only a thin layer of Objective-C or Java connects it to the system.
 
@@ -28,10 +28,11 @@ You need a Mac with Apple silicon and Blood 0.0.23. Blood is pre-alpha, so other
 blood test                    # the tests of the app, the shared code and the server
 ./ios/run.sh                  # iPhone simulator; needs Xcode
 ./ios/run.sh --device         # an iPhone on a cable; needs a development certificate and profile
+./mac/run.sh --install       # this Mac, in Applications; without --install, from the build folder
 ./android/run.sh              # a running emulator or a connected phone; needs the Android SDK and NDK
 ```
 
-iPhone needs iOS 17.4 or later. Android needs version 9 or later, 64-bit ARM and Vulkan 1.1.
+iPhone needs iOS 17.4 or later. The Mac needs macOS 15 or later and Apple silicon. Android needs version 9 or later, 64-bit ARM and Vulkan 1.1.
 
 The app id is `com.example.helloblood`. To ship your own build, change it in `ios/` and `android/`.
 
@@ -77,12 +78,13 @@ Days are counted from 1 January 1970, so 20812 is 25 December 2026.
 |---|---|
 | `core/` | Tasks, dates, quick add and merging; no screen and no network |
 | `*.blood` | The app: pages, calendar, settings, reminders, sync rules |
-| `ios/`, `android/` | What connects the app to each phone, and the build scripts |
+| `ios/`, `android/`, `mac/` | What connects the app to each device, and the build scripts |
 | `api/` | The HTTP API, without a database |
 | `cloud/` | The Worker around the API; tasks are in a Durable Object's SQLite |
 
 ## Limits
 
-- On iPhone, TooD also syncs when you leave it, and now and then while it is closed, when iOS allows it. On Android it syncs only while it is open.
+- On iPhone, TooD also syncs when you leave it, and now and then while it is closed, when iOS allows it. On Android and the Mac it syncs only while it is open.
+- On the Mac: ⌘N adds a task, ⌘1 to ⌘4 change the page, ⌘, opens Settings and ⌘R syncs. Closing the window quits the app; reminders still come.
 - There are no shared lists, comments or attachments.
 - Blood labels its cryptography as unaudited. Here, HTTPS and the token check are done by the phones and Cloudflare, not by Blood.

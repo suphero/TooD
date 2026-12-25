@@ -1,0 +1,82 @@
+/// The Mac window. The app is `../mac.blood`; files, the network and notifications are in `host.m`.
+namespace tood_mac
+
+extern service Native {
+    fn start() = "tood_mac_start"
+    fn dark() -> bool = "tood_mac_dark"
+    /// These copy into `out` when it fits and return the size; a larger size means "call again".
+    fn load(mut out: [u8]) -> u64 = "tood_mac_load"
+    fn reply(mut out: [u8]) -> u64 = "tood_mac_reply"
+    fn tapped(mut out: [u8]) -> u64 = "tood_mac_tapped"
+    fn save(json: [u8]) -> bool = "tood_mac_save"
+    fn send(request: [u8]) = "tood_mac_send"
+    fn remind(list: [u8], count: u64) = "tood_mac_remind"
+}
+
+priv fn read(from: (mut [u8]) -> u64) -> str {
+    let out: Vec<u8> = Vec.filled(4096, 0)
+    let n = from(mut out)
+    if n > out.len() {
+        out = Vec.filled(n, 0)
+        n = from(mut out)
+    }
+    if n > out.len() { "" } else { std.text.from_utf8_lossy(out[0..n]) }
+}
+
+/// What the window does not do by itself: saving, syncing and reminders. True if it has to be drawn again.
+priv fn between(mut m: tood_app.Mac, mut told: str, now_s: u64) -> bool needs { Native, std.sys.Clock } {
+    let again = m.notice(tood_app.local_day(), Native.dark())
+    let reply = read() { mut out => Native.reply(mut out) }
+    if !reply.is_empty() {
+        m.answer(reply)
+        again = true
+    }
+    let task = read() { mut out => Native.tapped(mut out) }
+    if !task.is_empty() {
+        m.open_task(task)
+        again = true
+    }
+    let request = m.request(now_s)
+    if !request.is_empty() { Native.send(std.bytes.of_str(request)) }
+    if m.unsaved() is .Some(json) { if Native.save(std.bytes.of_str(json)) { m.saved() } }
+    let due = "${m.count()} ${m.reminders()}"
+    if due != told {
+        Native.remind(std.bytes.of_str(m.reminders()), m.count())
+        told = move due
+    }
+    again
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Native, std.sys.Clock.Live } {
+        Native.start()
+        let json = read() { mut out => Native.load(mut out) }
+        let m = tood_app.Mac.open(json, tood_app.local_day(), std.time.wall_ns().to_u64(), Native.dark())
+        let told = ""
+        let clock = std.time.Timer.start()
+        let r = ui.app.Runner.open<ui.app.Main, tood_app.Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(250)
+        while r.next(
+            mut m,
+            { m, mut sh => sh.window_with(ui.app.MAIN, "TooD", ui.app.WindowSpec {
+                kind: .Standard { initial_size: ui.app.Size.new(480.0, 780.0), min: .Some(ui.app.Size.new(380.0, 520.0)) }
+                theme: if m.is_dark() { .Dark } else { .Light }
+            }) },
+            { _id, m, mut v => m.draw(mut v) },
+            { mut m, move msg, mut cmds => m.update(msg, mut cmds) },
+        ) {
+            if between(mut m, mut told, clock.elapsed_ms() / 1000 + 1) { r.invalidate_all() }
+            if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                let now = r.now_ns()
+                if r.take_slot(ix) is .Some(slot) {
+                    if m.follow(mut slot.session.scene, now) { slot.session.invalidate() }
+                    r.restore_slot(ix, move slot)
+                }
+            }
+        }
+        // Closing the window ends the app; the last change may not have been saved yet.
+        let _ = between(mut m, mut told, clock.elapsed_ms() / 1000 + 1)
+    }
+    0
+}

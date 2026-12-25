@@ -1,6 +1,6 @@
 Workspace {
-    members: [".", "android", "api", "cloud", "core"]
-    // Only the server (api, cloud) uses http; the phone apps get none of this.
+    members: [".", "android", "mac", "api", "cloud", "core"]
+    // Only the server (api, cloud) uses http; the apps get none of this.
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }

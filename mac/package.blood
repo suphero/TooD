@@ -1,0 +1,20 @@
+/// The Mac build of the app. `run.sh` turns it into TooD.app.
+Package {
+    name: "tood_mac"
+    version: "0.1.0"
+    entry: "tood_mac.main"
+    deps: [
+        Dep { name: "tood_app", source: .Path { path: ".." }, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["tood_mac_*"]
+        macos: Link {
+            c_sources: ["host.m"]
+            c_flags: ["-std=gnu2x", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "UserNotifications"]
+        }
+    } }
+}
