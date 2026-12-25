@@ -10,7 +10,7 @@ extern service Native {
     fn tapped(mut out: [u8]) -> u64 = "tood_mac_tapped"
     fn save(json: [u8]) -> bool = "tood_mac_save"
     fn send(request: [u8]) = "tood_mac_send"
-    fn remind(list: [u8], count: u64) = "tood_mac_remind"
+    fn remind(list: [u8], counts: [i32]) = "tood_mac_remind"
 }
 
 priv fn read(from: (mut [u8]) -> u64) -> str {
@@ -39,9 +39,11 @@ priv fn between(mut m: tood_app.Mac, mut told: str, now_s: u64) -> bool needs { 
     let request = m.request(now_s)
     if !request.is_empty() { Native.send(std.bytes.of_str(request)) }
     if m.unsaved() is .Some(json) { if Native.save(std.bytes.of_str(json)) { m.saved() } }
-    let due = "${m.count()} ${m.reminders()}"
+    let counts = m.counts()
+    let due = m.reminders()
+    for n in counts { due.push(" $n") }
     if due != told {
-        Native.remind(std.bytes.of_str(m.reminders()), m.count())
+        Native.remind(std.bytes.of_str(m.reminders()), counts)
         told = move due
     }
     again

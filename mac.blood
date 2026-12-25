@@ -64,7 +64,21 @@ pub fn Mac.saved(mut m: Mac) { m.app.dirty = false }
 
 pub fn Mac.reminders(m: Mac) -> str { m.app.reminders() }
 
-pub fn Mac.count(m: Mac) -> u64 { m.app.count_on(0) }
+/// The day number, then the number for the Dock today and after each of the next midnights.
+pub fn Mac.counts(m: Mac) -> Vec<i32> {
+    let all: Vec<i32> = [m.app.today.to_i32()]
+    for i in 0..DAYS_AHEAD { all.push(m.app.count_on(i).to_i32()) }
+    all
+}
+
+test "the Dock number counts today and late tasks, and tomorrow's after midnight" {
+    let m = Mac.open("", 20812, 5, true)
+    m.app.store.put(tood.Task { id: 1, title: "late", due: 20810 })
+    m.app.store.put(tood.Task { id: 2, title: "today", due: 20812 })
+    m.app.store.put(tood.Task { id: 3, title: "tomorrow", due: 20813 })
+    let c = m.counts()
+    assert c.len() == DAYS_AHEAD + 1 && c[0] == 20812 && c[1] == 2 && c[2] == 3
+}
 
 test "the Mac app saves only changes, and never over a list it could not read" {
     let m = Mac.open("", 20812, 5, true)

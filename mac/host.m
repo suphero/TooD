@@ -5,6 +5,8 @@
 static NSMutableArray<NSData *> *replies;
 static NSString *tapped;
 static NSData *asked;
+// Sets the notifications that were not allowed, once they are.
+static void (^waiting)(void);
 
 static uint64_t copy(NSData *from, uint8_t *out, size_t len) {
     if (from.length && from.length <= len) memcpy(out, from.bytes, from.length);
@@ -26,7 +28,9 @@ static NSURL *file(void) {
 @implementation TooDNotes
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)note
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-    (void)center; (void)note;
+    (void)center;
+    // At midnight only the number changes.
+    if (!note.request.content.title.length) { done(UNNotificationPresentationOptionBadge); return; }
     done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound | UNNotificationPresentationOptionList);
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response
@@ -45,10 +49,25 @@ static UNUserNotificationCenter *center(void) {
     return NSBundle.mainBundle.bundleIdentifier ? UNUserNotificationCenter.currentNotificationCenter : nil;
 }
 
+// The person may have allowed notifications in System Settings meanwhile.
+static void retry(void) {
+    if (!waiting) return;
+    [center() getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *now) {
+        if (now.authorizationStatus != UNAuthorizationStatusAuthorized) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            void (^set)(void) = waiting;
+            waiting = nil;
+            if (set) set();
+        });
+    }];
+}
+
 void tood_mac_start(void) {
     replies = [NSMutableArray new];
     notes = [TooDNotes new];
     center().delegate = notes;
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *note) { (void)note; retry(); }];
 }
 
 // The setting itself: the app's own appearance follows the look chosen in TooD.
@@ -120,8 +139,18 @@ static UNCalendarNotificationTrigger *on(double number, NSInteger minute) {
     return [UNCalendarNotificationTrigger triggerWithDateMatchingComponents:at repeats:NO];
 }
 
-static void schedule(NSArray<NSDictionary *> *list) {
+// macOS keeps the number and shows the notifications even if the app is closed.
+static void schedule(NSArray<NSDictionary *> *list, NSArray<NSNumber *> *counts) {
     [center() removeAllPendingNotificationRequests];
+    [center() setBadgeCount:counts[1].integerValue withCompletionHandler:nil];
+    // A notification with nothing but a number changes the icon at midnight without a sound or a banner.
+    for (NSUInteger i = 2; i < counts.count; i++) {
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.badge = counts[i];
+        NSString *name = [NSString stringWithFormat:@"count-%lu", (unsigned long)i];
+        [center() addNotificationRequest:[UNNotificationRequest requestWithIdentifier:name content:content
+                                                                              trigger:on(counts[0].doubleValue + i - 1, 0)] withCompletionHandler:nil];
+    }
     for (NSDictionary *one in list) {
         UNCalendarNotificationTrigger *when = on([one[@"day"] doubleValue], [one[@"minute"] integerValue]);
         if (!when.nextTriggerDate) continue;
@@ -134,16 +163,37 @@ static void schedule(NSArray<NSDictionary *> *list) {
     }
 }
 
-void tood_mac_remind(const uint8_t *json, size_t len, uint64_t count) {
-    NSApp.dockTile.badgeLabel = count ? [NSString stringWithFormat:@"%llu", count] : nil;
+// `numbers` is the day, then the count for that day and each one after it.
+void tood_mac_remind(const uint8_t *json, size_t len, const int32_t *numbers, size_t many) {
+    if (many < 2) return;
+    NSMutableArray<NSNumber *> *counts = [NSMutableArray new];
+    BOOL any = NO;
+    for (size_t i = 0; i < many; i++) { [counts addObject:@(numbers[i])]; any = any || (i && numbers[i]); }
+    NSApp.dockTile.badgeLabel = numbers[1] ? counts[1].stringValue : nil;
+    BOOL numberNow = numbers[1] != 0;
     NSData *latest = [NSData dataWithBytes:json length:len];
     NSArray *list = [NSJSONSerialization JSONObjectWithData:latest options:0 error:nil];
     asked = latest;
-    if (!list.count) { [center() removeAllPendingNotificationRequests]; return; }
+    if (!list.count && !any) {
+        waiting = nil;
+        [center() removeAllPendingNotificationRequests];
+        [center() setBadgeCount:0 withCompletionHandler:nil];
+        return;
+    }
     // macOS asks the person only the first time.
     [center() requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
                             completionHandler:^(BOOL granted, NSError *error) {
-        if (!granted) { NSLog(@"Reminders are off: %@", error); return; }
-        dispatch_async(dispatch_get_main_queue(), ^{ if (asked == latest) schedule(list); });
+        if (!granted) NSLog(@"Reminders and the number on the icon are off: %@", error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (asked != latest) return;
+            void (^set)(void) = ^{
+                // Set again, as macOS drops the label while notifications are off.
+                NSApp.dockTile.badgeLabel = nil;
+                NSApp.dockTile.badgeLabel = numberNow ? counts[1].stringValue : nil;
+                schedule(list, counts);
+            };
+            waiting = granted ? nil : set;
+            if (granted) set();
+        });
     }];
 }

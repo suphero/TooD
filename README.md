@@ -16,7 +16,7 @@ The app draws its own screen on the GPU. Both phones share the same Blood code f
 - **Today, Upcoming, Projects and Search.** Upcoming goes on as far as you scroll, with a week strip and a month to jump ahead.
 - **Tasks** with notes, steps, labels, four priorities, projects and sections. Completing or deleting one can be undone.
 - **Reminders** at the task's time, 10 minutes before or an hour before. They work without a network.
-- **A number on the icon** (iPhone): the tasks due today and the late ones. It is right after midnight too, with the app closed.
+- **A number on the icon** (iPhone and Mac, if notifications are allowed): the tasks due today and the late ones. It is right after midnight too, with the app closed.
 - **Works offline.** Every change is saved on the phone at once and synced later. Pull a list down to sync now.
 - **Light and dark**, five accent colors, and Apple's Liquid Glass for the menu on iOS 26 and later.
 
