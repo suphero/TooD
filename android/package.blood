@@ -1,0 +1,26 @@
+/// The Android build of the app. `run.sh` copies the C host it lists into `native/` from the
+/// pinned `ui` and `ui.android` packages.
+Package {
+    name: "tood_android"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "tood_app", source: .Path { path: ".." }, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_android_*", "JNI_OnLoad"]
+        common: Link {
+            c_sources: [
+                "native/android/host/native_activity.c",
+                "native/android/host/vulkan_android.c",
+                "native/android/host/vulkan_text_android.c",
+                "native/android/host/text_android.c",
+                "native/android/host/text_atlas_android.c",
+            ]
+            include_dirs: ["native/android"]
+            c_flags: ["-std=c23", "-DBLOOD_ANDROID_VIEW"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    } }
+}

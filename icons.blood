@@ -1,0 +1,90 @@
+/// TooD's own icons: strokes of one width on a 24 point grid, so they match on every phone.
+namespace tood_app
+
+@derive(Copy)
+pub enum Icon { Today, Upcoming, Projects, Search, Settings, Back, Open, Close, Down, Plus, Cross }
+
+const STROKE: f32 = 1.75
+const TURN: f32 = 6.2832
+
+pub fn icon(mut v: ui.View<Msg>, key: str, which: Icon, pt: f32, c: ui.Color) {
+    v.canvas_static(key, ui.Size { w: pt, h: pt }) { mut g => draw_icon(mut g, which, pt / 24.0, c) }
+}
+
+/// A line between two points of the grid.
+priv fn bar(mut g: ui.canvas.Ctx, k: f32, c: ui.Color, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let o = g.bounds
+    g.line(ui.canvas.Pt.new(o.x + x0 * k, o.y + y0 * k), ui.canvas.Pt.new(o.x + x1 * k, o.y + y1 * k), ui.canvas.StrokeStyle { width: STROKE * k, ink: c })
+}
+
+priv fn circle(mut g: ui.canvas.Ctx, k: f32, c: ui.Color, x: f32, y: f32, r: f32) {
+    let o = g.bounds
+    g.arc(ui.canvas.Pt.new(o.x + x * k, o.y + y * k), r * k, 0.0, TURN, ui.canvas.StrokeStyle { width: STROKE * k, ink: c })
+}
+
+priv fn draw_icon(mut g: ui.canvas.Ctx, which: Icon, k: f32, c: ui.Color) {
+    match which {
+        // The app's mark: things lined up, each with its place in time.
+        .Today => {
+            for i in 0..3u64 {
+                let y = 6.0 + i.to_f32() * 6.0
+                bar(mut g, k, c, 3.5, y, 5.5, y)
+                bar(mut g, k, c, 9.0, y, if i == 1 { 16.5 } else { 20.5 }, y)
+            }
+        }
+        .Upcoming => {
+            bar(mut g, k, c, 4.0, 6.0, 20.0, 6.0)
+            bar(mut g, k, c, 20.0, 6.0, 20.0, 20.0)
+            bar(mut g, k, c, 20.0, 20.0, 4.0, 20.0)
+            bar(mut g, k, c, 4.0, 20.0, 4.0, 6.0)
+            bar(mut g, k, c, 4.0, 11.0, 20.0, 11.0)
+            bar(mut g, k, c, 8.5, 3.5, 8.5, 8.0)
+            bar(mut g, k, c, 15.5, 3.5, 15.5, 8.0)
+        }
+        .Projects => {
+            for i in 0..2u64 {
+                let y = 4.0 + i.to_f32() * 9.0
+                bar(mut g, k, c, 4.0, y, 20.0, y)
+                bar(mut g, k, c, 20.0, y, 20.0, y + 6.5)
+                bar(mut g, k, c, 20.0, y + 6.5, 4.0, y + 6.5)
+                bar(mut g, k, c, 4.0, y + 6.5, 4.0, y)
+            }
+        }
+        .Search => {
+            circle(mut g, k, c, 10.5, 10.5, 6.0)
+            bar(mut g, k, c, 15.0, 15.0, 20.0, 20.0)
+        }
+        .Settings => {
+            bar(mut g, k, c, 3.5, 8.0, 12.5, 8.0)
+            bar(mut g, k, c, 17.5, 8.0, 20.5, 8.0)
+            circle(mut g, k, c, 15.0, 8.0, 2.5)
+            bar(mut g, k, c, 3.5, 16.0, 6.5, 16.0)
+            bar(mut g, k, c, 11.5, 16.0, 20.5, 16.0)
+            circle(mut g, k, c, 9.0, 16.0, 2.5)
+        }
+        .Back => {
+            bar(mut g, k, c, 14.5, 5.5, 8.0, 12.0)
+            bar(mut g, k, c, 8.0, 12.0, 14.5, 18.5)
+        }
+        .Open => {
+            bar(mut g, k, c, 9.5, 6.5, 15.0, 12.0)
+            bar(mut g, k, c, 15.0, 12.0, 9.5, 17.5)
+        }
+        .Plus => {
+            bar(mut g, k, c, 12.0, 5.0, 12.0, 19.0)
+            bar(mut g, k, c, 5.0, 12.0, 19.0, 12.0)
+        }
+        .Cross => {
+            bar(mut g, k, c, 6.5, 6.5, 17.5, 17.5)
+            bar(mut g, k, c, 17.5, 6.5, 6.5, 17.5)
+        }
+        .Down => {
+            bar(mut g, k, c, 6.5, 9.5, 12.0, 15.0)
+            bar(mut g, k, c, 12.0, 15.0, 17.5, 9.5)
+        }
+        .Close => {
+            bar(mut g, k, c, 6.5, 14.5, 12.0, 9.0)
+            bar(mut g, k, c, 12.0, 9.0, 17.5, 14.5)
+        }
+    }
+}

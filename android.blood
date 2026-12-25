@@ -1,0 +1,194 @@
+/// The app on Android: TooD's shared screens with a native text editor, saved by Blood itself.
+/// `android/exports.blood` hands it to `BloodView`.
+namespace tood_app
+
+// The native editor's colors; the same as `ink`, `faint` and `petrol`.
+priv fn editor_ink(dark: bool) -> u32 { if dark { 0xE5EDEB } else { 0x14201F } }
+priv fn editor_hint(dark: bool) -> u32 { if dark { 0x96A8A4 } else { 0x586865 } }
+priv fn editor_caret(p: Paint) -> u32 {
+    let (r, g, b) = accent_rgb(p)
+    r.to_u32() * 65536 + g.to_u32() * 256 + b.to_u32()
+}
+
+/// The shared app plus the native editor that holds the draft.
+pub struct AndroidScreen {
+    app: TooD
+    draft: ui.android.Editor
+}
+
+const PULL_DP: f32 = 110.0
+
+pub struct AndroidPhone {
+    screen: AndroidScreen
+    surface: ui.android.Surface<Msg>
+    /// Where the list is saved, after every change.
+    file: str
+    /// The reminders last written, so the file changes only when they do.
+    reminders: str = ""
+    /// The look last written for Java, which colors the status bar.
+    look: str = ""
+    inside: bool = false
+    /// How far the finger that is down has pulled the list past its top, in dp.
+    tug: Option<f32> = .None
+    /// A screen reader is on, and what it sees.
+    reading: bool = false
+    tree: Vec<u8> = []
+}
+
+impl ui.App<Msg> for AndroidScreen {
+    fn draw(s: AndroidScreen, mut v: ui.View<Msg>) {
+        s.app.view(mut v) { mut v =>
+            s.draft.declare(mut v, "draft", s.app.hint(), entry_style(s.draft.value.is_empty(), s.app.paint))
+        }
+    }
+    fn on(mut s: AndroidScreen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        s.app.update(msg, mut cmds)
+        // Many messages change the text; tell the keyboard too.
+        if s.app.draft != s.draft.value { s.draft.set(s.app.draft.clone(), s.app.draft.len(), s.app.draft.len()) }
+    }
+}
+
+/// A first start has no file yet; it opens an empty list.
+pub fn AndroidPhone.open(file: str, today: i64, random: u64) -> AndroidPhone needs { std.sys.Fs } {
+    let json = if std.sys.Fs.exists(file) ?? true { std.sys.Fs.read_text(file) ?? "unreadable" } else { "" }
+    AndroidPhone {
+        screen: AndroidScreen {
+            app: TooD.open(json, today, random)
+            draft: ui.android.Editor {
+                size: 17.0, height: 48.0, rgb: editor_hint(false), caret_rgb: .Some(editor_caret(Paint {})), hint_rgb: editor_hint(false)
+            }
+        }
+        surface: ui.android.Surface.new<Msg>(256, .Light)
+        file: file.clone()
+    }
+}
+
+/// The day can change while the app is open.
+pub fn AndroidPhone.on_day(mut p: AndroidPhone, today: i64) {
+    if p.screen.app.today == today { return }
+    p.screen.app.today = today
+    p.surface.inner.window.invalidate()
+}
+
+/// Writes the list if it changed. After a failure it stays dirty, so the next event tries again.
+pub fn AndroidPhone.save(mut p: AndroidPhone) needs { std.sys.Fs } {
+    // Java picks the request up from this file and deletes it.
+    let request = p.screen.app.take_outbox()
+    if !request.is_empty() {
+        let _ = try std.sys.Fs.write_atomic_os(std.path.OsPath.from_str("${p.file}.outbox"), std.bytes.of_str(request))
+    }
+    let due = p.screen.app.reminders()
+    if due != p.reminders {
+        let written = try std.sys.Fs.write_atomic_os(std.path.OsPath.from_str("${p.file}.reminders"), std.bytes.of_str(due))
+        if written.is_ok() { p.reminders = move due }
+    }
+    let look = "${p.screen.app.store.look}"
+    if look != p.look {
+        let written = try std.sys.Fs.write_atomic_os(std.path.OsPath.from_str("${p.file}.look"), std.bytes.of_str(look))
+        if written.is_ok() { p.look = move look }
+    }
+    // Java reads this when Back is pressed.
+    let inside = p.screen.app.inside()
+    if inside != p.inside {
+        let written = try std.sys.Fs.write_atomic_os(std.path.OsPath.from_str("${p.file}.inside"), std.bytes.of_str(if inside { "1" } else { "0" }))
+        if written.is_ok() { p.inside = inside }
+    }
+    if !p.screen.app.dirty || p.screen.app.broken { return }
+    let json = p.screen.app.store.save()
+    let written = try std.sys.Fs.write_atomic_os(std.path.OsPath.from_str(p.file), std.bytes.of_str(json))
+    if written.is_ok() { p.screen.app.dirty = false }
+}
+
+pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, data: [u8]) -> u32
+    needs { ui.WindowHost } {
+    p.surface.inner.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    if ev.kind == ui.android.EV_EXTERNAL {
+        if ev.a == SYNC_ASK.to_i32() {
+            let before = p.screen.app.pulled
+            p.screen.app.ask(ev.t_ns / 1_000_000_000)
+            if p.screen.app.pulled != before { p.surface.inner.window.invalidate() }
+        } else if ev.a == SYNC_REPLY.to_i32() {
+            p.screen.app.answer(std.text.from_utf8_lossy(data))
+            p.surface.inner.window.invalidate()
+        } else if ev.a == LOOK.to_i32() {
+            p.screen.app.phone_look(std.text.from_utf8_lossy(data) == "1")
+            p.surface.inner.window.invalidate()
+        } else if ev.a == PULL.to_i32() {
+            // Java says when the finger goes down and up; the scrolls between them say how far.
+            if std.text.from_utf8_lossy(data) == "1" { p.tug = .Some(0.0) } else {
+                if p.tug is .Some(far) && far >= PULL_DP { p.screen.app.pull(2) } else { p.screen.app.pull(0) }
+                p.tug = .None
+            }
+            p.surface.inner.window.invalidate()
+        } else if ev.a == GO_BACK.to_i32() {
+            ui.dispatch(mut p.surface.inner.window, mut p.screen, .Back)
+        } else if ev.a == OPEN_TASK.to_i32() {
+            p.screen.app.open_reminder(std.text.from_utf8_lossy(data))
+            p.surface.inner.window.invalidate()
+        }
+    } else if ev.kind == ui.android.EV_ACCESS {
+        p.reading = p.surface.reader_enabled(ev)
+        p.tree.clear()
+    } else if ev.kind == ui.android.EV_SUBMIT {
+        ui.dispatch(mut p.surface.inner.window, mut p.screen, .Submit)
+    } else if ev.kind == ui.android.EV_ACCESS_ACTION {
+        if ev.mods == ui.android.SET_TEXT {
+            ui.dispatch(mut p.surface.inner.window, mut p.screen, .Draft(std.text.from_utf8_lossy(data)))
+        } else {
+            let _ = p.surface.scroll_page(ev)
+        }
+    } else if p.screen.draft.receive(p.screen.app.field(), ev, data) {
+        p.screen.app.draft = p.screen.draft.value.clone()
+        p.surface.inner.window.invalidate()
+    } else {
+        ui.android.route(mut p.surface.inner.window, mut p.screen, ev)
+    }
+    if ev.kind == ui.engine.EV_SCROLL && p.tug is .Some(far) && p.surface.inner.window.scroll_of(list_id()) <= 0.0 {
+        let now = std.num.max(far + ev.b.to_f32() / 16.0, 0.0)
+        p.tug = .Some(now)
+        let stage: u64 = if now >= PULL_DP { 1 } else { 0 }
+        if p.screen.app.pulled != stage {
+            p.screen.app.pull(stage)
+            p.surface.inner.window.invalidate()
+        }
+    }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_SCROLL { p.screen.app.rising = false }
+    if ev.kind == ui.engine.EV_TICK { let _ = p.screen.app.rise(mut p.surface.inner.window, ev.t_ns, reduce_motion) }
+    // Blood paints the hint in the text color.
+    let dark = p.screen.app.paint.dark
+    p.screen.draft.rgb = if p.screen.draft.value.is_empty() { editor_hint(dark) } else { editor_ink(dark) }
+    p.screen.draft.hint_rgb = editor_hint(dark)
+    p.screen.draft.caret_rgb = .Some(editor_caret(p.screen.app.paint))
+    p.screen.app.follow_jump(mut p.surface.inner.window)
+    p.screen.app.follow_scroll(mut p.surface.inner.window)
+    if p.screen.app.fit(p.surface.inner.window.scroll_of(list_id()), p.surface.inner.window.vp().h) { p.surface.inner.window.invalidate() }
+    let id = p.screen.app.field()
+    if ev.kind == ui.engine.EV_TICK {
+        p.surface.step(p.screen, handle)
+        let _ = p.surface.overlay(id)
+        p.surface.show(handle)
+        if p.reading { p.tree = p.surface.project_reader([]) }
+    }
+    let editing: u32 = if p.surface.inner.window.focused() == id { 1 } else { 0 }
+    p.surface.requests(editing, false) | (if p.screen.app.rising { ui.android.REQ_WANTS_FRAME } else { 0 })
+}
+
+test "every change is on disk at once, and a damaged file is never overwritten" {
+    provide { std.sys.MemFs } {
+        let p = AndroidPhone.open("/todo.json", 20812, 5)
+        ui.dispatch(mut p.surface.inner.window, mut p.screen, .Draft("Süt al"))
+        ui.dispatch(mut p.surface.inner.window, mut p.screen, .Submit)
+        assert p.screen.draft.value.is_empty()
+        p.save()
+        assert !p.screen.app.dirty
+        let again = AndroidPhone.open("/todo.json", 20812, 6)
+        assert again.screen.app.store.tasks[0].title == "Süt al"
+
+        std.sys.write_text("/bad.json", "{broken")?
+        let bad = AndroidPhone.open("/bad.json", 20812, 7)
+        ui.dispatch(mut bad.surface.inner.window, mut bad.screen, .Draft("x"))
+        ui.dispatch(mut bad.surface.inner.window, mut bad.screen, .Submit)
+        bad.save()
+        assert std.sys.Fs.read_text("/bad.json")? == "{broken"
+    }
+}

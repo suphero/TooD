@@ -1,0 +1,241 @@
+/// TooD's HTTP API. Every call opens the database, does one thing and closes it.
+namespace tood_api
+
+/// The database failed. The caller learns no more than that.
+@derive(Copy)
+pub struct Broken {}
+impl http.Status for Broken {
+    fn status(_e: Self) -> u16 { 500 }
+}
+
+@derive(Copy)
+pub struct Missing {}
+impl http.Status for Missing {
+    fn status(_e: Self) -> u16 { 404 }
+}
+
+@derive(Copy)
+pub struct NoTitle {}
+impl http.Status for NoTitle {
+    fn status(_e: Self) -> u16 { 422 }
+}
+
+/// One typed line and the caller's local day, which the server cannot know.
+@derive(std.Json)
+pub struct Line {
+    text: str
+    today: i64
+}
+
+@derive(std.Json, Copy)
+pub struct Day { today: i64 }
+
+@derive(std.Json)
+pub struct Named { name: str }
+
+@derive(http.Api)
+pub service Api {
+    @http.get(path: "/v1/tasks")
+    fn tasks() -> Vec<tood.Task> fails { Broken }
+
+    @http.post(path: "/v1/tasks", status: 201)
+    @http.body(task)
+    fn add_task(task: tood.Task) -> tood.Task fails { Broken, NoTitle }
+
+    /// "Write report tomorrow 3pm p1 #Work @office"
+    @http.post(path: "/v1/quick", status: 201)
+    @http.body(line)
+    fn quick(line: Line) -> tood.Task fails { Broken, NoTitle }
+
+    @http.put(path: "/v1/tasks/{id}")
+    @http.body(task)
+    fn change_task(id: u64, task: tood.Task) -> tood.Task fails { Broken, Missing, NoTitle }
+
+    @http.post(path: "/v1/tasks/{id}/complete")
+    @http.body(day)
+    fn complete_task(id: u64, day: Day) -> tood.Task fails { Broken, Missing }
+
+    @http.delete(path: "/v1/tasks/{id}")
+    fn delete_task(id: u64) -> () fails { Broken, Missing }
+
+    @http.get(path: "/v1/projects")
+    fn projects() -> Vec<tood.Project> fails { Broken }
+
+    @http.post(path: "/v1/projects", status: 201)
+    @http.body(project)
+    fn add_project(project: Named) -> tood.Project fails { Broken, NoTitle }
+
+    @http.delete(path: "/v1/projects/{id}")
+    fn delete_project(id: u64) -> () fails { Broken, Missing }
+
+    @http.get(path: "/v1/sections")
+    fn sections() -> Vec<tood.Section> fails { Broken }
+
+    @http.post(path: "/v1/projects/{id}/sections", status: 201)
+    @http.body(section)
+    fn add_section(id: u64, section: Named) -> tood.Section fails { Broken, Missing, NoTitle }
+
+    /// The section's tasks stay in the project.
+    @http.delete(path: "/v1/sections/{id}")
+    fn delete_section(id: u64) -> () fails { Broken, Missing }
+
+    /// What the phones use: send your changes, get everyone else's.
+    @http.post(path: "/v1/sync")
+    @http.body(changes)
+    fn sync(changes: tood.Changes) -> tood.Changes fails { Broken }
+}
+
+/// Where the records are kept: a SQLite file on a Mac (db.blood), or Cloudflare's storage (cloud/).
+pub service Records {
+    /// Everything that changed after change number `seen`, and the latest number.
+    fn since(seen: u64) -> tood.Changes fails { Broken }
+    /// The counter for ids made by the server.
+    fn next_id() -> u64 fails { Broken }
+    /// Saves the records under one new change number, and the id counter: all of it or nothing.
+    fn write(c: tood.Changes, next_id: u64) -> () fails { Broken }
+}
+
+/// Runs `work` on the stored tasks and saves what it changed. The server is device 0.
+priv fn with_store<T>(work: |mut tood.Store| -> T) -> T needs { Records } fails { Broken } {
+    let all = Records.since(0)?
+    let s = tood.Store {
+        next_id: Records.next_id()?, tasks: all.tasks.clone(), projects: all.projects.clone()
+        sections: all.sections.clone(), seen: all.seen
+    }
+    let out = work(mut s)
+    let c = s.unsent()
+    let changed = c.tasks.len() + c.projects.len() + c.sections.len() > 0
+    if changed { Records.write(c, s.next_id)? }
+    out
+}
+
+priv fn live_task(s: tood.Store, id: u64) -> Option<u64> {
+    let .Some(i) = s.find(id) else { return .None }
+    if s.tasks[i].gone { .None } else { .Some(i) }
+}
+
+pub layer ApiOnRecords: Api needs { Records } {
+    fn tasks() -> Vec<tood.Task> fails { Broken } {
+        let all = with_store() { mut s => s.tasks.clone() }?
+        all.retain { t => !t.gone }
+        all
+    }
+
+    fn add_task(task: tood.Task) -> tood.Task fails { Broken, NoTitle } {
+        if task.title.trim().is_empty() { fail NoTitle {} }
+        with_store() { mut s =>
+            let t = task.clone()
+            t.id = s.fresh_id()
+            s.put(t)
+            t
+        }?
+    }
+
+    fn quick(line: Line) -> tood.Task fails { Broken, NoTitle } {
+        let q = tood.parse(line.text, line.today)
+        if q.title.is_empty() { fail NoTitle {} }
+        with_store() { mut s =>
+            let t = s.task_from(q)
+            s.put(t)
+            t
+        }?
+    }
+
+    fn change_task(id: u64, task: tood.Task) -> tood.Task fails { Broken, Missing, NoTitle } {
+        if task.title.trim().is_empty() { fail NoTitle {} }
+        let done = with_store() { mut s =>
+            if live_task(s, id) is .None { return Option<tood.Task>.None }
+            let t = task.clone()
+            t.id = id
+            t.gone = false
+            s.put(t)
+            .Some(t)
+        }?
+        done ?? fail Missing {}
+    }
+
+    fn complete_task(id: u64, day: Day) -> tood.Task fails { Broken, Missing } {
+        let done = with_store() { mut s =>
+            if live_task(s, id) is .None { return Option<tood.Task>.None }
+            let _ = s.complete(id, day.today)
+            let .Some(i) = s.find(id) else { return .None }
+            .Some(s.tasks[i].clone())
+        }?
+        done ?? fail Missing {}
+    }
+
+    fn delete_task(id: u64) -> () fails { Broken, Missing } {
+        let gone = with_store() { mut s => s.remove(id).len() }?
+        if gone == 0 { fail Missing {} }
+    }
+
+    fn projects() -> Vec<tood.Project> fails { Broken } {
+        let all = with_store() { mut s => s.projects.clone() }?
+        all.retain { p => !p.gone }
+        all
+    }
+
+    fn add_project(project: Named) -> tood.Project fails { Broken, NoTitle } {
+        let name = project.name.trim().clone()
+        if name.is_empty() || std.text.eq_fold(name, "inbox") { fail NoTitle {} }
+        let made = with_store() { mut s =>
+            let id = s.project_named(name)
+            s.projects.find { p => p.id == id }
+        }?
+        made ?? fail Broken {}
+    }
+
+    fn delete_project(id: u64) -> () fails { Broken, Missing } {
+        let found = with_store() { mut s =>
+            let known = s.projects.find({ p => p.id == id && !p.gone }).is_some()
+            s.remove_project(id)
+            known
+        }?
+        if !found { fail Missing {} }
+    }
+
+    fn sections() -> Vec<tood.Section> fails { Broken } {
+        let all = with_store() { mut s => s.sections.clone() }?
+        all.retain { x => !x.gone }
+        all
+    }
+
+    fn add_section(id: u64, section: Named) -> tood.Section fails { Broken, Missing, NoTitle } {
+        let name = section.name.trim().clone()
+        if name.is_empty() { fail NoTitle {} }
+        let made = with_store() { mut s =>
+            if !s.projects.find({ p => p.id == id && !p.gone }).is_some() { return Option<tood.Section>.None }
+            let made = s.section_named(id, name)
+            s.sections.find { x => x.id == made }
+        }?
+        made ?? fail Missing {}
+    }
+
+    fn delete_section(id: u64) -> () fails { Broken, Missing } {
+        let found = with_store() { mut s =>
+            let known = s.sections.find({ x => x.id == id && !x.gone }).is_some()
+            s.remove_section(id)
+            known
+        }?
+        if !found { fail Missing {} }
+    }
+
+    fn sync(changes: tood.Changes) -> tood.Changes fails { Broken } {
+        if changes.tasks.len() + changes.projects.len() + changes.sections.len() > 0 {
+            Records.write(changes, Records.next_id()?)?
+        }
+        Records.since(changes.seen)?
+    }
+}
+
+/// Turns away every request without the right token, before anything reads its body.
+pub layer Guard(move token: str): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        let given = req.bearer() ?? ""
+        if !std.crypto.ct_eq(std.bytes.of_str(given), std.bytes.of_str(token)) {
+            return http.Response.error_json(401, "unauthorized", "Send the token as 'Authorization: Bearer <token>'.")
+        }
+        http.App.handle(mut req)
+    }
+}

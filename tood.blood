@@ -1,0 +1,1619 @@
+/// TooD's screens and what tapping and typing do. No platform code; `ios.blood` and
+/// `android.blood` connect it. There is one text field on screen, and `TooD.mode` says what it is for.
+namespace tood_app
+
+@derive(Copy)
+pub enum Tab { Today, Upcoming, Projects, Search }
+
+/// What the text field does while a task is open.
+@derive(Copy)
+pub enum Edit { Step, Title, Note, When, Label }
+
+pub struct TooD {
+    store: tood.Store
+    /// The local day, set by the host before every event.
+    today: i64 = 0
+    tab: Tab = .Today
+    /// The open project, or None for the list of projects.
+    project: Option<u64> = Option.None
+    /// The open task, or 0.
+    task: u64 = 0
+    edit: Edit = .Step
+    draft: str = ""
+    /// What Undo would put back, and which offer this is, so an old timer cannot hide a newer one.
+    undo: Vec<tood.Task> = []
+    undo_note: str = ""
+    offer: u64 = 0
+    /// "Delete project" was tapped once.
+    sure: bool = false
+    /// The day tapped in the week strip, until the list has scrolled there.
+    jump: i64 = -1
+    /// Upcoming's first day if it is after today, the first day in its strip, and the open month (calendar.blood).
+    from: i64 = -1
+    strip: i64 = -1
+    month: i64 = -1
+    /// The popup with the text field is open, and what it last said.
+    popup: bool = false
+    note: str = ""
+    /// Where a new task goes unless its text says otherwise.
+    to_day: i64 = -1
+    to_project: u64 = 0
+    to_section: u64 = 0
+    /// The text field takes a new project's name; `kept` is the task that was being typed.
+    founding: bool = false
+    kept: Option<str> = Option.None
+    /// The saved file could not be read; nothing is saved over it.
+    broken: bool = false
+    dirty: bool = false
+    /// The text field takes the server's address and token.
+    pairing: bool = false
+    /// The text field takes a new section's name.
+    naming: bool = false
+    /// The list of finished tasks is open.
+    finished: bool = false
+    /// The line of the task page that is unfolded.
+    panel: Panel = .Shut
+    /// How many task rows are drawn; see `fit`.
+    rows: u64 = 200
+    /// The settings are open.
+    settings: bool = false
+    /// The colors in use, and the phone's own look.
+    paint: Paint = Paint {}
+    phone_dark: bool = false
+    can_glass: bool = false
+    /// The section new tasks go to, or 0.
+    section: u64 = 0
+    sending: Option<tood.Changes> = Option.None
+    asked_at: u64 = 0
+    failed: bool = false
+    outbox: str = ""
+    sync_note: str = ""
+    /// Pulling the list down to sync (sync.blood): 0 no, 1 far enough, 2 syncing, then 4 and 3 while the result shows.
+    pulled: u64 = 0
+    /// The list is on its way to its top, from `rise_from` since `rise_at`.
+    rising: bool = false
+    rise_at: u64 = 0
+    rise_from: f32 = 0.0
+}
+
+@derive(Copy)
+pub enum Panel { Shut, When, Time, Priority, Labels, Project, Section }
+
+pub enum Msg {
+    Draft(str)
+    Submit
+    Show(Tab)
+    OpenProject(u64)
+    OpenTask(u64)
+    Back
+    Complete(u64)
+    Delete(u64)
+    Undo
+    HideUndo(u64)
+    Edit(Edit)
+    Due(i64)
+    Priority(u64)
+    Move(u64)
+    DeleteProject(u64)
+    Pair
+    PickDay(i64)
+    Step(i64)
+    ToggleMonth
+    PickFar(i64)
+    GoToday
+    SetMinute(i64)
+    Nudge(i64)
+    Add
+    AddOn(i64)
+    AddTo(u64)
+    AimDay(i64)
+    NewProject
+    ClosePopup
+    NewSection
+    PickSection(u64)
+    DeleteSection(u64)
+    Place(u64)
+    ShowFinished
+    Reopen(u64)
+    ToggleLabel(str)
+    Unfold(Panel)
+    OpenSettings
+    SetLook(u64)
+    SetAccent(u64)
+    SetSolid(u64)
+    SetEarly(i64)
+    SyncNow
+    ToTop
+    Disconnect
+}
+
+/// Longest text the iOS keyboard accepts, in UTF-8 bytes.
+pub const MAX_TEXT: u32 = 500
+
+/// A task row is at least this high, with the gap below it.
+const ROW_PT: f32 = 56.0
+/// How much of the bottom the phone's glass menu covers.
+const GLASS_PT: f32 = 96.0
+/// Rows drawn below the screen, more than one flick can pass.
+const ROWS_BELOW: u64 = 100
+
+pub fn list_id() -> ui.Id { ui.key("screen").child("page").child("body").child("list") }
+
+/// Sets how many rows a list scrolled by `scroll` draws, so a long list costs no more than a short one.
+/// Returns whether that changed. It moves in steps of 40, so most frames of a scroll change nothing.
+pub fn TooD.fit(mut a: TooD, scroll: f32, height: f32) -> bool {
+    let reach = (std.num.max(scroll, 0.0) + height) / ROW_PT
+    let rows = (reach.to_u64() / 40 + 1) * 40 + ROWS_BELOW
+    let changed = rows != a.rows
+    a.rows = rows
+    changed
+}
+
+/// The first `room` tasks, and takes them off `room`.
+priv fn some_of(mut room: u64, move tasks: Vec<tood.Task>) -> Vec<tood.Task> {
+    while tasks.len() > room { let _ = tasks.pop() ?? break }
+    room -= tasks.len()
+    tasks
+}
+
+/// The text field: in the popup, or at the top of Search.
+pub fn TooD.field(a: TooD) -> ui.Id {
+    let place = if a.popup { ui.key("screen").child("popup").child("low").child("panel") } else { ui.key("screen").child("page") }
+    place.child("entry").child("draft")
+}
+
+/// Scrolls the list to the day tapped in the week strip, or as far down as it goes.
+pub fn TooD.follow_jump<M>(mut a: TooD, mut w: ui.Scene<M>) {
+    if a.jump == tood.NO_DAY { return }
+    let day = a.jump
+    a.jump = tood.NO_DAY
+    let .Some(list) = w.rect_of(list_id()) else { return }
+    let .Some(range) = w.scroll_range(list.x + list.w / 2.0, list.y + list.h / 2.0) else { return }
+    // The first day may only now be coming to the list, and has no place yet.
+    let by = if day == a.start() { -w.scroll_of(list_id()) } else {
+        let .Some(to) = w.rect_of(list_id().child("day $day")) else { return }
+        to.y - list.y
+    }
+    if w.eph.scroll_by(list_id(), by, range.most, w.now_ns) { w.invalidate() }
+}
+
+/// Moves the list to its top in a third of a second, a step for each frame. True while there is more to go.
+pub fn TooD.rise<M>(mut a: TooD, mut w: ui.Scene<M>, now_ns: u64, still: bool) -> bool {
+    if !a.rising { return false }
+    let here = w.scroll_of(list_id())
+    if a.rise_at == 0 {
+        a.rise_at = now_ns
+        a.rise_from = here
+    }
+    let left = if still { 0.0 } else { 1.0 - std.num.min(now_ns.saturating_sub(a.rise_at).to_f32() / 350_000_000.0, 1.0) }
+    let _ = w.eph.scroll_by(list_id(), a.rise_from * left * left * left - here, std.num.max(a.rise_from, here), now_ns)
+    w.invalidate()
+    a.rising = left > 0.0 && here > 0.0
+    a.rising
+}
+
+pub fn TooD.close_popup(mut a: TooD) {
+    a.popup = false
+    a.pairing = false
+    a.naming = false
+    a.founding = false
+    a.kept = .None
+    a.note = ""
+    a.draft = ""
+    a.edit = .Step
+    a.panel = .Shut
+}
+
+/// The phone draws the menu and the add button, as glass over the lists.
+pub fn TooD.glassy(a: TooD) -> bool { a.can_glass && a.store.solid == 0 }
+
+priv fn TooD.can_add(a: TooD) -> bool { a.task == 0 && !a.settings && !a.finished && !(a.tab is .Search) }
+
+pub fn tab_at(n: u64) -> Tab { match n { 0 => .Today, 1 => .Upcoming, 2 => .Projects, _ => .Search } }
+
+/// What the phone's own menu shows: the tab in bits 0 and 1, then whether it is glass at all, whether it is
+/// visible, whether the add button is, and from bit 8 the accent as RGB.
+pub fn TooD.chrome(a: TooD) -> u32 {
+    let tab: u32 = match a.tab { .Today => 0, .Upcoming => 1, .Projects => 2, .Search => 3 }
+    if !a.glassy() { return tab }
+    let (r, g, b) = accent_rgb(a.paint)
+    let rgb = (r.to_u32() * 65536 + g.to_u32() * 256 + b.to_u32()) * 256
+    tab + 4 + (if a.popup { 0 } else { 8 }) + (if a.can_add() && !a.popup { 16 } else { 0 }) + rgb
+}
+
+/// Whether Back has something to close or leave before the app itself.
+pub fn TooD.inside(a: TooD) -> bool { a.popup || a.task != 0 || a.settings || a.finished || a.project.is_some() }
+
+/// Opens the popup for one purpose; the caller says which.
+priv fn TooD.open_popup(mut a: TooD, mut cmds: ui.Cmds<Msg>) {
+    a.close_popup()
+    a.popup = true
+    cmds.focus(a.field())
+}
+
+/// New tasks go where the person is looking.
+priv fn TooD.aim(mut a: TooD) {
+    a.to_day = if a.project.is_some() || a.tab is .Projects || a.tab is .Search { tood.NO_DAY } else { a.today }
+    a.to_project = a.project ?? tood.INBOX
+    a.to_section = a.section
+}
+
+pub fn TooD.open(json: str, today: i64, random: u64) -> TooD {
+    let read = try tood.Store.open(json)
+    let .Ok(store) = read else { return TooD { store: tood.Store {}, today, broken: true } }
+    let a = TooD { store: store.clone(), today }
+    if a.store.device == 0 {
+        a.store.claim(random)
+        a.dirty = true
+    }
+    a
+}
+
+/// Today where the phone is. UTC only if the phone cannot say.
+pub fn local_day() -> i64 needs { std.sys.Clock } {
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    let here = std.time.local(now) catch { std.sys.IoError { .. } => std.time.utc(now) }
+    std.time.days_from_civil(here.date)
+}
+
+priv fn TooD.task_now(a: TooD) -> Option<tood.Task> {
+    let .Some(i) = a.store.find(a.task) else { return .None }
+    if a.store.tasks[i].gone { .None } else { .Some(a.store.tasks[i].clone()) }
+}
+
+pub fn TooD.update(mut a: TooD, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    // A choice folds its line up again; labels stay open, as there can be several.
+    if msg is .Due(_) || msg is .Priority(_) || msg is .Move(_) || msg is .Place(_) || msg is .OpenTask(_) || msg is .Show(_) || msg is .Back {
+        a.panel = .Shut
+        a.month = tood.NO_DAY
+    }
+    if !(msg is .DeleteProject(_) || msg is .Disconnect) { a.sure = false }
+    if a.popup && msg is .Back {
+        a.close_popup()
+        return
+    }
+    if msg is .Show(_) || msg is .OpenProject(_) || msg is .OpenTask(_) || msg is .OpenSettings { a.close_popup() }
+    if msg is .Show(_) || msg is .OpenProject(_) || msg is .Back {
+        a.settings = false
+        // Going back from a task returns to the same section; anything else leaves it.
+        if !(msg is .Back) || a.task == 0 {
+            a.section = 0
+            a.finished = false
+        }
+    }
+    match msg {
+        .Draft(text) => {
+            a.draft = text.clone()
+            if !text.is_empty() { a.note = "" }
+        }
+        .Submit => {
+            a.submit()
+            if a.popup { cmds.focus(a.field()) }
+        }
+        .Show(tab) => {
+            a.tab = tab
+            a.jump = tood.NO_DAY
+            a.from = tood.NO_DAY
+            a.strip = tood.NO_DAY
+            a.project = .None
+            a.close_task()
+        }
+        .OpenProject(id) => {
+            a.project = .Some(id)
+            a.draft = ""
+        }
+        .OpenTask(id) => {
+            a.task = id
+            a.edit = .Step
+            a.draft = ""
+        }
+        .Back => {
+            if a.task != 0 { a.close_task() } else { a.project = .None }
+        }
+        .Complete(id) => {
+            let before = a.store.complete(id, a.today)
+            a.offer_undo(before, "Done", mut cmds)
+            if a.task == id { a.close_task() }
+        }
+        .Delete(id) => {
+            let before = a.store.remove(id)
+            a.offer_undo(before, "Deleted", mut cmds)
+            if a.task == id { a.close_task() }
+        }
+        .Undo => {
+            let before = std.mem.take(mut a.undo)
+            a.store.restore(before)
+            a.dirty = true
+        }
+        .HideUndo(n) => { if n == a.offer { a.undo.clear() } }
+        .Edit(what) => {
+            a.open_popup(mut cmds)
+            a.draft = if a.task_now() is .Some(t) {
+                match what { .Title => t.title.clone(), .Note => t.note.clone(), _ => "" }
+            } else { "" }
+            a.edit = what
+        }
+        .Due(day) => {
+            if a.task_now() is .Some(t) {
+                t.due = day
+                if day == tood.NO_DAY {
+                    t.minute = tood.NO_TIME
+                    t.every = 0
+                }
+                a.change(t)
+            }
+        }
+        .Priority(n) => {
+            if a.task_now() is .Some(t) {
+                t.priority = n
+                a.change(t)
+            }
+        }
+        .Move(project) => {
+            if a.task_now() is .Some(t) {
+                t.project = project
+                t.section = 0
+                a.change(t)
+            }
+        }
+        .PickDay(day) => { a.jump = day }
+        .Step(n) => { a.step(n) }
+        .ToggleMonth => { a.toggle_month() }
+        .PickFar(day) => { a.go_to(day) }
+        .GoToday => { a.go_to(a.today) }
+        .SetMinute(minute) => {
+            if a.task_now() is .Some(t) {
+                t.minute = minute
+                if t.due == tood.NO_DAY && minute != tood.NO_TIME { t.due = a.today }
+                a.change(t)
+            }
+        }
+        .Nudge(by) => {
+            if a.task_now() is .Some(t) {
+                t.minute = if t.minute == tood.NO_TIME { 540 } else { (t.minute + by + 1440) % 1440 }
+                if t.due == tood.NO_DAY { t.due = a.today }
+                a.change(t)
+            }
+        }
+        .Add => {
+            a.open_popup(mut cmds)
+            a.aim()
+        }
+        .AddOn(day) => {
+            a.open_popup(mut cmds)
+            a.aim()
+            a.to_day = day
+        }
+        .AddTo(project) => {
+            a.to_project = project
+            a.to_section = 0
+            a.panel = .Shut
+            cmds.focus(a.field())
+        }
+        .AimDay(day) => {
+            a.to_day = day
+            cmds.focus(a.field())
+        }
+        .NewProject => {
+            // From the popup for a task, the task waits.
+            let kept: Option<str> = if a.popup { .Some(a.draft.clone()) } else { .None }
+            a.open_popup(mut cmds)
+            a.founding = true
+            a.kept = kept
+        }
+        .ClosePopup => { a.close_popup() }
+        .Unfold(panel) => {
+            a.panel = panel
+            a.month = tood.NO_DAY
+        }
+        .OpenSettings => {
+            a.settings = true
+            a.draft = ""
+        }
+        .SetLook(look) => {
+            a.store.look = look
+            a.dress()
+            a.dirty = true
+        }
+        .SetSolid(n) => {
+            a.store.solid = n
+            a.dirty = true
+        }
+        .SetAccent(n) => {
+            a.store.accent = n
+            a.dress()
+            a.dirty = true
+        }
+        .SetEarly(minutes) => {
+            a.store.early = minutes
+            a.dirty = true
+        }
+        .ToTop => {
+            a.rising = true
+            a.rise_at = 0
+        }
+        .SyncNow => {
+            a.asked_at = 0
+            a.sync_note = "Syncing"
+        }
+        .Disconnect => {
+            if a.sure { a.disconnect() }
+            a.sure = !a.sure
+        }
+        .ShowFinished => {
+            a.finished = true
+            a.draft = ""
+        }
+        .Reopen(id) => {
+            a.store.reopen(id)
+            a.dirty = true
+        }
+        .ToggleLabel(name) => {
+            if a.task_now() is .Some(t) {
+                if t.labels.contains(name) { t.labels.retain { l => l != name } } else { t.labels.push(name.clone()) }
+                a.change(t)
+            }
+        }
+        .NewSection => {
+            a.open_popup(mut cmds)
+            a.naming = true
+        }
+        .PickSection(id) => {
+            a.section = if a.section == id { 0 } else { id }
+            a.naming = false
+        }
+        .DeleteSection(id) => {
+            a.store.remove_section(id)
+            a.section = 0
+            a.dirty = true
+        }
+        .Place(section) => {
+            if a.task_now() is .Some(t) {
+                t.section = section
+                a.change(t)
+            }
+        }
+        .Pair => {
+            a.open_popup(mut cmds)
+            a.pairing = true
+        }
+        .DeleteProject(id) => {
+            if !a.sure {
+                a.sure = true
+                return
+            }
+            a.sure = false
+            a.store.remove_project(id)
+            a.project = .None
+            a.dirty = true
+        }
+    }
+}
+
+priv fn TooD.change(mut a: TooD, t: tood.Task) {
+    a.store.put(t)
+    a.dirty = true
+}
+
+priv fn TooD.close_task(mut a: TooD) {
+    a.task = 0
+    a.edit = .Step
+    a.draft = ""
+}
+
+priv fn TooD.offer_undo(mut a: TooD, before: Vec<tood.Task>, what: str, mut cmds: ui.Cmds<Msg>) {
+    if before.is_empty() { return }
+    a.undo_note = "$what: ${before[0].title}"
+    a.undo = before.clone()
+    a.offer += 1
+    a.dirty = true
+    cmds.after(std.time.millis(5000), .HideUndo(a.offer))
+}
+
+/// The text field's action. Text that cannot be used stays in the field.
+priv fn TooD.submit(mut a: TooD) {
+    let text = a.draft.trim().clone()
+    if a.pairing {
+        if a.pair(text) {
+            a.close_popup()
+        } else { a.note = "That line has no address and token. Copy it again with cloud/pair.sh" }
+        return
+    }
+    if a.founding {
+        if text.is_empty() { return }
+        let id = a.store.project_named(text)
+        a.dirty = true
+        let kept = a.kept.clone()
+        if kept is .Some(task) {
+            a.founding = false
+            a.kept = .None
+            a.to_project = id
+            a.to_section = 0
+            a.draft = task.clone()
+        } else {
+            a.close_popup()
+            a.tab = .Projects
+            a.project = .Some(id)
+        }
+        return
+    }
+    if a.naming {
+        if text.is_empty() { return }
+        a.section = a.store.section_named(a.project ?? tood.INBOX, text)
+        a.dirty = true
+        a.close_popup()
+        return
+    }
+    if a.task_now() is .Some(t) {
+        match a.edit {
+            .Title => {
+                if text.is_empty() { return }
+                t.title = text.clone()
+            }
+            .Note => { t.note = text.clone() }
+            .When => {
+                let q = tood.parse(text, a.today)
+                if q.due == tood.NO_DAY || !q.title.is_empty() { return }
+                // A time alone leaves the day; a day alone leaves the time.
+                if !q.time_only || t.due == tood.NO_DAY {
+                    t.due = q.due
+                    t.every = q.every
+                    t.unit = q.unit
+                }
+                if q.minute != tood.NO_TIME { t.minute = q.minute }
+            }
+            .Label => {
+                // A label is one word, so that "@label" can be typed.
+                let bare = if text.starts_with("@") { text[1..text.len()].clone() } else { text.clone() }
+                let name = bare.trim().replace(" ", "-")
+                if name.is_empty() { return }
+                if !t.labels.contains(name) { t.labels.push(name) }
+            }
+            .Step => {
+                if text.is_empty() { return }
+                a.change(tood.Task { id: a.store.fresh_id(), title: text.clone(), parent: t.id, project: t.project })
+                a.note = "Added: $text"
+                a.draft = ""
+                return
+            }
+        }
+        a.change(t)
+        a.close_popup()
+        return
+    }
+    if !a.popup {
+        if a.tab is .Search { return }
+        a.aim()
+    }
+    let q = tood.parse(text, a.today)
+    if q.title.is_empty() {
+        // "#Work" alone makes the project.
+        if !q.project.is_empty() {
+            let _ = a.store.project_named(q.project)
+            a.draft = ""
+            a.dirty = true
+        }
+        return
+    }
+    let t = a.store.task_from(q)
+    if q.project.is_empty() {
+        t.project = a.to_project
+        t.section = a.to_section
+    }
+    if t.due == tood.NO_DAY { t.due = a.to_day }
+    a.change(t)
+    // The popup stays open for the next one.
+    a.note = "Added: ${t.title}"
+    a.draft = ""
+}
+
+// ---- Words ----
+
+pub fn day_words(day: i64, today: i64) -> str {
+    if day == today { return "Today" }
+    if day == today + 1 { return "Tomorrow" }
+    if day == today - 1 { return "Yesterday" }
+    let d = std.time.civil_from_days(day)
+    let weekday = std.time.weekday_short(std.time.weekday(d))
+    if day > today && day < today + 7 { return weekday.clone() }
+    "${d.day.to_u64()} ${civil(d, "%b")}"
+}
+
+priv fn civil(d: std.time.Date, fmt: str) -> str {
+    std.time.format_civil(std.time.DateTime { date: d, time: std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 } }, fmt)
+}
+
+pub fn clock_words(minute: i64) -> str {
+    let m = std.num.max(minute, 0).to_u64()
+    "${tood.two(m / 60)}:${tood.two(m % 60)}"
+}
+
+priv fn repeat_words(every: u64, unit: u64) -> str {
+    let one = if unit == tood.WORKDAYS { "weekday" } else if unit == tood.WEEKS { "week" } else if unit == tood.MONTHS { "month" } else { "day" }
+    if every == 1 { "every $one" } else { "every $every ${one}s" }
+}
+
+priv fn when_words(due: i64, minute: i64, every: u64, unit: u64, today: i64) -> str {
+    if due == tood.NO_DAY { return "" }
+    let parts: Vec<str> = [day_words(due, today)]
+    if minute != tood.NO_TIME { parts.push(clock_words(minute)) }
+    if every > 0 { parts.push(repeat_words(every, unit)) }
+    std.text.join(parts, " · ")
+}
+
+/// What the typed line was understood as, shown before it is added.
+priv fn TooD.preview(a: TooD) -> str {
+    if a.draft.is_empty() || a.pairing || a.naming || a.founding || !a.popup { return "" }
+    if a.task != 0 && !(a.edit is .When) { return "" }
+    let q = tood.parse(a.draft, a.today)
+    let parts: Vec<str> = []
+    let when = when_words(q.due, q.minute, q.every, q.unit, a.today)
+    if !when.is_empty() { parts.push(when) }
+    if q.priority < 4 { parts.push(priority_word(q.priority).clone()) }
+    if !q.project.is_empty() { parts.push("in ${q.project}") }
+    for l in q.labels { parts.push("@$l") }
+    std.text.join(parts, "  ·  ")
+}
+
+priv fn priority_word(n: u64) -> str {
+    if n == 1 { "Urgent" } else if n == 2 { "High" } else if n == 3 { "Medium" } else { "Normal" }
+}
+
+pub fn TooD.hint(a: TooD) -> str {
+    if a.task != 0 {
+        return match a.edit { .Step => "Add a step", .Title => "Task name", .Note => "Note", .When => "3pm, friday 3pm, every monday", .Label => "Label name" }
+    }
+    if a.pairing { return "https://address token" }
+    if a.naming { return "Section name" }
+    if a.founding { return "Project name" }
+    if !a.popup { "Find tasks, labels, projects" } else { "What's next?" }
+}
+
+// ---- Drawing ----
+
+/// What decides every color on the screen: light or dark, and the accent chosen in the settings.
+@derive(Copy)
+pub struct Paint {
+    dark: bool = false
+    accent: u64 = 0
+}
+
+pub const ACCENTS: u64 = 5
+pub fn accent_name(n: u64) -> str {
+    match n { 1 => "Indigo", 2 => "Moss", 3 => "Grape", 4 => "Slate", _ => "Petrol" }
+}
+
+/// The accent as red, green and blue. White text is readable on the light forms, dark text on the others.
+pub fn accent_rgb(p: Paint) -> (u8, u8, u8) {
+    if p.dark {
+        return match p.accent {
+            1 => (170, 178, 244)
+            2 => (168, 202, 132)
+            3 => (206, 168, 238)
+            4 => (172, 188, 210)
+            _ => (118, 196, 192)
+        }
+    }
+    match p.accent {
+        1 => (58, 62, 140)
+        2 => (60, 90, 34)
+        3 => (92, 48, 130)
+        4 => (62, 74, 92)
+        _ => (15, 82, 87)
+    }
+}
+
+// Each color has a light and a dark form with the same role; text keeps its contrast in both.
+priv fn tone(p: Paint, light: ui.Color, night: ui.Color) -> ui.Color { if p.dark { night } else { light } }
+priv fn accent(p: Paint) -> ui.Color {
+    let (r, g, b) = accent_rgb(p)
+    ui.Color.srgb(r, g, b, 1.0)
+}
+priv fn mist(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(236, 241, 239, 1.0), ui.Color.srgb(14, 22, 21, 1.0)) }
+priv fn sheet(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(255, 255, 255, 1.0), ui.Color.srgb(27, 38, 37, 1.0)) }
+priv fn ink(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(20, 32, 31, 1.0), ui.Color.srgb(229, 237, 235, 1.0)) }
+priv fn faint(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(88, 104, 101, 1.0), ui.Color.srgb(150, 168, 164, 1.0)) }
+priv fn line(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(211, 221, 217, 1.0), ui.Color.srgb(52, 67, 65, 1.0)) }
+priv fn ochre(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(156, 88, 0, 1.0), ui.Color.srgb(232, 170, 88, 1.0)) }
+priv fn plum(p: Paint) -> ui.Color { tone(p, ui.Color.srgb(139, 38, 84, 1.0), ui.Color.srgb(240, 140, 180, 1.0)) }
+
+priv fn project_color(p: Paint, n: u64) -> ui.Color {
+    match n % 6 {
+        0 => tone(p, ui.Color.srgb(47, 125, 120, 1.0), ui.Color.srgb(104, 190, 184, 1.0))
+        1 => tone(p, ui.Color.srgb(196, 120, 20, 1.0), ui.Color.srgb(232, 170, 88, 1.0))
+        2 => tone(p, ui.Color.srgb(120, 74, 140, 1.0), ui.Color.srgb(192, 152, 214, 1.0))
+        3 => tone(p, ui.Color.srgb(70, 110, 60, 1.0), ui.Color.srgb(150, 192, 138, 1.0))
+        4 => tone(p, ui.Color.srgb(52, 90, 160, 1.0), ui.Color.srgb(136, 170, 232, 1.0))
+        _ => tone(p, ui.Color.srgb(160, 70, 60, 1.0), ui.Color.srgb(230, 146, 134, 1.0))
+    }
+}
+
+priv fn priority_color(p: Paint, n: u64) -> ui.Color {
+    if n == 1 { plum(p) } else if n == 2 { ochre(p) } else if n == 3 { accent(p) } else { line(p) }
+}
+
+/// Labels sit at the top of their box, so pad one line of `pt` text to the middle of `h`.
+priv fn middle(h: f32, pt: f32) -> ui.Insets { ui.Insets.xy(0.0, (h - pt * 1.2) / 2.0) }
+
+priv fn words(mut v: ui.View<Msg>, pt: f32, face: u8, c: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(c), font: ui.Font.sized(pt, face) })
+}
+
+/// A choice inside a card.
+priv fn pill(mut v: ui.View<Msg>, p: Paint, on: bool, h: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(if on { accent(p) } else { mist(p) }), pressed_bg: .Some(line(p)), radius: 9.0
+        color: .Some(if on { sheet(p) } else { ink(p) })
+        font: ui.Font.aligned(15.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center), pad: middle(h, 15.0)
+    })
+}
+
+/// The surface that rows share. Only thin lines part them, so a list reads as one thing.
+priv fn card(mut v: ui.View<Msg>, p: Paint) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(sheet(p)), radius: 14.0, clip_children: true })
+}
+
+/// The thin line above every row but the first.
+priv fn hairline(mut v: ui.View<Msg>, p: Paint, inset: f32) {
+    let thin = v.style(ui.Style { bg: .Some(line(p)) })
+    v.row("hairline", ui.Box { pad: ui.Insets { left: inset } }) { mut v => v.rect("thin", ui.Box { h: .Fixed(1.0), style: thin }) }
+}
+
+/// An icon that is a button. Its name is there for screen readers, in the color of the ground.
+priv fn icon_button(mut v: ui.View<Msg>, p: Paint, key: str, name: str, which: Icon, move msg: Msg) {
+    icon_button_on(mut v, p, mist(p), key, name, which, move msg)
+}
+
+priv fn icon_button_on(mut v: ui.View<Msg>, p: Paint, ground: ui.Color, key: str, name: str, which: Icon, move msg: Msg) {
+    let quiet = v.style(ui.Style {
+        bg: .Some(ground), pressed_bg: .Some(line(p)), color: .Some(ground), pressed_color: .Some(line(p)), radius: 12.0
+        font: ui.Font.aligned(9.0, ui.FACE_REGULAR, .Center), pad: middle(44.0, 9.0)
+    })
+    v.stack(key, ui.Box { w: .Fixed(44.0), h: .Fixed(44.0) }) { mut v =>
+        v.button_box("press", name, .Fixed(44.0), .Fixed(44.0), quiet, move msg)
+        v.col("mark", ui.Box { pad: ui.Insets.xy(10.0, 10.0) }) { mut v => icon(mut v, "icon", which, 24.0, accent(p)) }
+    }
+}
+
+/// What an empty page says: what it is, and what to do next.
+priv fn empty_page(mut v: ui.View<Msg>, p: Paint, name: str, hint: str) {
+    let title = v.style(ui.Style { color: .Some(ink(p)), font: ui.Font.aligned(19.0, ui.FACE_SEMIBOLD, .Center) })
+    let text = v.style(ui.Style { color: .Some(faint(p)), font: ui.Font.aligned(16.0, ui.FACE_REGULAR, .Center) })
+    v.col("empty", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(24.0, 56.0) }) { mut v =>
+        icon(mut v, "icon", .Today, 56.0, line(p))
+        v.text_box("name", name, .Fill, .Hug, title)
+        v.text_box("hint", hint, .Fill, .Hug, text)
+    }
+}
+
+/// The text field. Its edge takes the accent once there is something to add.
+pub fn entry_style(empty: bool, p: Paint) -> ui.Style {
+    ui.Style {
+        color: .Some(if empty { faint(p) } else { ink(p) }), caret_ink: .Some(accent(p))
+        font: ui.Font.sized(17.0, ui.FACE_REGULAR), pad: ui.Insets.xy(14.0, 0.0)
+        bg: .Some(sheet(p)), border: .Some(if empty { line(p) } else { accent(p) }), border_w: 1.5, radius: 14.0
+    }
+}
+
+priv fn TooD.section_name(a: TooD, id: u64) -> str {
+    for x in a.store.sections { if x.id == id && !x.gone { return x.name.clone() } }
+    ""
+}
+
+/// The project's sections in the order they were made.
+priv fn TooD.sections_of(a: TooD, project: u64) -> Vec<tood.Section> {
+    let out: Vec<tood.Section> = []
+    for x in a.store.sections { if x.project == project && !x.gone { out.push(x.clone()) } }
+    out
+}
+
+pub fn TooD.heading(a: TooD) -> str {
+    if a.task != 0 { return "Task" }
+    if a.settings { return "Settings" }
+    if a.finished { return "Completed" }
+    if a.project is .Some(id) { return a.store.project_name(id) }
+    match a.tab { .Today => "Today", .Upcoming => "Upcoming", .Projects => "Projects", .Search => "Search" }
+}
+
+/// Draws the screen. `entry` declares the text field, keyed "draft", in the platform's own way.
+pub fn TooD.view(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) -> ()) {
+    let screen = v.style(ui.Style { bg: .Some(mist(a.paint)) })
+    let title = words(mut v, 30.0, ui.FACE_SEMIBOLD, ink(a.paint))
+    let page = words(mut v, 22.0, ui.FACE_SEMIBOLD, ink(a.paint))
+    let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
+    let warn = words(mut v, 14.0, ui.FACE_REGULAR, plum(a.paint))
+    v.stack("screen", ui.Box { h: .Fill, style: screen }) { mut v =>
+    v.col("page", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0 } }) { mut v =>
+        if a.task != 0 || a.finished || a.settings || a.project.is_some() {
+            v.row("head", ui.Box { h: .Fixed(48.0), gap: 4.0, align: .Center }) { mut v =>
+                icon_button(mut v, a.paint, "back", "Back", .Back, .Back)
+                v.row("titles", ui.Box { h: .Fixed(48.0), align: .Center }) { mut v =>
+                    v.on_click(.ToTop)
+                    v.text_box("title", a.heading(), .Fill, .Hug, page)
+                }
+            }
+            if a.pulled > 0 { v.text("pulled", a.pull_words(), small) }
+        } else {
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                    v.on_click(.ToTop)
+                    v.text("title", a.heading(), title)
+                    v.text("summary", if a.pulled > 0 { a.pull_words() } else { a.summary() }, small)
+                }
+                icon_button(mut v, a.paint, "settings", "Settings", .Settings, .OpenSettings)
+            }
+        }
+        if a.task == 0 && !a.settings && a.tab is .Today { a.progress(mut v) }
+        let plain = a.task == 0 && !a.settings && !a.finished
+        if plain && a.tab is .Search && !a.popup { v.row("entry", ui.Box {}) { mut v => entry(mut v) } }
+        // The strip stays while the days below it scroll.
+        if plain && a.tab is .Upcoming { a.week(mut v) }
+        if a.broken { v.text("broken", "Your saved tasks could not be read. They are kept, and nothing new is saved.", warn) }
+        let can_add = a.can_add()
+        let glass = a.glassy()
+        v.stack("body", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+                if a.settings { a.settings_page(mut v) } else if a.task_now() is .Some(t) { a.detail(mut v, t) } else { a.list(mut v) }
+                // The last row can be scrolled clear of the button.
+                let clear = (if can_add { 72.0 } else { 0.0 }) + (if glass { GLASS_PT } else { 0.0 })
+                if clear > 0.0 { v.spacer("clear", .Fill, .Fixed(clear)) }
+            }
+            if glass && !a.undo.is_empty() {
+                v.col("above-glass", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: GLASS_PT + 72.0 } }) { mut v => a.undo_bar(mut v) }
+            }
+            if can_add && !glass {
+                v.col("corner", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { bottom: 12.0 } }) { mut v => add_button(mut v, a.paint) }
+            }
+        }
+        if !glass {
+            if !a.undo.is_empty() { a.undo_bar(mut v) }
+            a.tabs(mut v)
+        }
+    }
+    if a.popup { a.popup_over(mut v, entry) }
+    }
+}
+
+/// The button that floats over the lists.
+priv fn add_button(mut v: ui.View<Msg>, p: Paint) {
+    let round = v.style(ui.Style {
+        bg: .Some(accent(p)), pressed_bg: .Some(ink(p)), color: .Some(accent(p)), pressed_color: .Some(ink(p)), radius: 18.0
+        shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.22, font: ui.Font.aligned(9.0, ui.FACE_REGULAR, .Center), pad: middle(58.0, 9.0)
+    })
+    v.stack("add", ui.Box { w: .Fixed(58.0), h: .Fixed(58.0) }) { mut v =>
+        v.button_box("press", "Add a task", .Fixed(58.0), .Fixed(58.0), round, .Add)
+        v.col("mark", ui.Box { pad: ui.Insets.xy(15.0, 15.0) }) { mut v => icon(mut v, "icon", .Plus, 28.0, sheet(p)) }
+    }
+}
+
+priv fn TooD.popup_title(a: TooD) -> str {
+    if a.pairing { return "Connect a server" }
+    if a.founding { return "New project" }
+    if a.naming { return "New section" }
+    if a.task != 0 {
+        return match a.edit { .Step => "New step", .Title => "Rename", .Note => "Note", .When => "Date and time", .Label => "New label" }
+    }
+    "New task"
+}
+
+/// The popup that everything is typed in. It sits right above the keyboard; a tap beside it closes it.
+priv fn TooD.popup_over(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) -> ()) {
+    // The page fades into its own ground, so nothing shows where the app meets the status bar.
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(mist(a.paint).with_alpha(0.78)), fade_enter: true })
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let panel = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(sheet(a.paint)), radius: 20.0, enter_dy: 24.0
+        shadow_blur: 28.0, shadow_dy: 4.0, shadow_alpha: 0.26, border: .Some(line(a.paint)), border_w: 1.0
+    })
+    let title = words(mut v, 18.0, ui.FACE_SEMIBOLD, ink(a.paint))
+    let ready = !a.draft.trim().is_empty()
+    let go = v.style(ui.Style {
+        bg: .Some(if ready { accent(a.paint) } else { mist(a.paint) }), pressed_bg: .Some(line(a.paint)), radius: 14.0
+        color: .Some(if ready { sheet(a.paint) } else { faint(a.paint) }), font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center), pad: middle(48.0, 16.0)
+    })
+    let task = a.task == 0 && !a.pairing && !a.founding && !a.naming
+    v.stack("popup", ui.Box { h: .Fill, style: shade }) { mut v =>
+        v.rect("beside", ui.Box { h: .Fill, style: clear })
+        v.on_click(.ClosePopup)
+        v.decorative()
+        v.col("low", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+            v.col("panel", ui.Box { gap: 12.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 16.0 }, style: panel }) { mut v =>
+                v.describe_dialog()
+                v.key(.Enter, ui.Mods {}, .Submit)
+                v.key(.Escape, ui.Mods {}, .ClosePopup)
+                v.row("head", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+                    v.text_box("title", a.popup_title(), .Fill, .Hug, title)
+                    icon_button_on(mut v, a.paint, sheet(a.paint), "close", "Close", .Cross, .ClosePopup)
+                }
+                v.row("entry", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    entry(mut v)
+                    let name = if a.pairing { "Connect" } else if a.founding || a.naming { "Create" } else if a.task != 0 && !(a.edit is .Step) { "Save" } else { "Add" }
+                    v.button_box("go", name, .Fixed(if name.len() > 4 { 88.0 } else { 68.0 }), .Fixed(48.0), go, .Submit)
+                }
+                a.popup_note(mut v, task)
+                if task { a.popup_aim(mut v) }
+            }
+        }
+    }
+}
+
+/// One line under the field: what went wrong or was added, what was understood, or what can be typed.
+priv fn TooD.popup_note(a: TooD, mut v: ui.View<Msg>, task: bool) {
+    let understood = a.preview()
+    if !a.note.is_empty() {
+        let said = words(mut v, 14.0, ui.FACE_SEMIBOLD, if a.pairing { ochre(a.paint) } else { accent(a.paint) })
+        v.text("note", a.note, said)
+    } else if !understood.is_empty() {
+        let hint = words(mut v, 14.0, ui.FACE_SEMIBOLD, accent(a.paint))
+        v.text("note", understood, hint)
+    } else if task {
+        let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
+        v.text("note", "You can type it all: friday 3pm p1 #Work @calls", small)
+    } else if a.pairing || (a.task != 0 && a.edit is .When) {
+        // Android hides the field's own hint while typing.
+        let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
+        v.text("note", "Like: ${a.hint()}", small)
+    }
+}
+
+/// Day and project of a new task, to tap instead of type. Typed ones win and show here too.
+priv fn TooD.popup_aim(a: TooD, mut v: ui.View<Msg>) {
+    let q = tood.parse(a.draft, a.today)
+    let day = if q.due == tood.NO_DAY { a.to_day } else { q.due }
+    v.row("days", ui.Box { gap: 8.0 }) { mut v =>
+        choice(mut v, a.paint, "Today", day == a.today, .AimDay(a.today))
+        choice(mut v, a.paint, "Tomorrow", day == a.today + 1, .AimDay(a.today + 1))
+        if day != tood.NO_DAY && day != a.today && day != a.today + 1 { choice(mut v, a.paint, day_words(day, a.today), true, .AimDay(day)) }
+        choice(mut v, a.paint, "No date", day == tood.NO_DAY, .AimDay(tood.NO_DAY))
+    }
+    let into = if q.project.is_empty() { a.store.project_name(a.to_project) } else { q.project.clone() }
+    let open = a.panel is .Project
+    if !open {
+        let place = if q.project.is_empty() && a.to_section != 0 { "$into · ${a.section_name(a.to_section)}" } else { into }
+        choice_wide(mut v, a.paint, "into", "In $place", false, .Unfold(.Project))
+        return
+    }
+    v.scroll("places", ui.Box { h: .Hug, max_h: 160.0, gap: 8.0 }) { mut v =>
+        choice_wide(mut v, a.paint, "inbox", "Inbox", a.to_project == tood.INBOX, .AddTo(tood.INBOX))
+        for p in a.store.projects {
+            if p.gone { continue }
+            v.col_ix(p.id, ui.Box {}) { mut v => choice_wide(mut v, a.paint, "pick", p.name, a.to_project == p.id, .AddTo(p.id)) }
+        }
+        choice_wide(mut v, a.paint, "new", "New project", false, .NewProject)
+    }
+}
+
+priv fn choice_wide(mut v: ui.View<Msg>, p: Paint, key: str, name: str, on: bool, move msg: Msg) {
+    let style = pill(mut v, p, on, 44.0)
+    v.button_box(key, name, .Fill, .Fixed(44.0), style, move msg)
+}
+
+/// The line under the page's name.
+priv fn TooD.summary(a: TooD) -> str {
+    match a.tab {
+        .Today => {
+            let left = a.store.due_between(0, a.today).len()
+            let d = std.time.civil_from_days(a.today)
+            "${civil(d, "%A")} ${d.day.to_u64()} ${civil(d, "%B")} · ${if left == 0 { "all done" } else { "$left to go" }}"
+        }
+        .Upcoming => {
+            let n = a.store.due_between(a.today, a.today + 6).len()
+            if n == 0 { "Nothing in the next 7 days" } else { "$n in the next 7 days" }
+        }
+        .Projects => "Everything, by where it belongs"
+        .Search => "Tasks, projects and labels"
+    }
+}
+
+/// How much of today is done, as a line that fills up.
+priv fn TooD.progress(a: TooD, mut v: ui.View<Msg>) {
+    let done: u64 = 0
+    for t in a.store.tasks { if t.done && !t.gone && t.finished == a.today { done += 1 } }
+    let all = done + a.store.due_between(0, a.today).len()
+    if done == 0 { return }
+    let wide = std.num.max(v.vp().w - 32.0, 0.0)
+    let track = v.style(ui.Style { bg: .Some(line(a.paint)), radius: 2.0, clip_children: true })
+    let fill = v.style(ui.Style { bg: .Some(accent(a.paint)), radius: 2.0 })
+    v.row("progress", ui.Box { h: .Fixed(4.0), style: track }) { mut v =>
+        v.rect("done", ui.Box { w: .Fixed(wide * done.to_f32() / all.to_f32()), h: .Fixed(4.0), style: fill })
+    }
+}
+
+priv fn TooD.undo_bar(a: TooD, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(ink(a.paint)), radius: 14.0 })
+    let note = words(mut v, 15.0, ui.FACE_REGULAR, sheet(a.paint))
+    let undo = v.style(ui.Style { bg: .Some(ink(a.paint)), color: .Some(sheet(a.paint)), font: ui.Font.aligned(15.0, ui.FACE_SEMIBOLD, .Center), pad: middle(44.0, 15.0) })
+    v.row("undo", ui.Box { h: .Fixed(48.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0), style: bar }) { mut v =>
+        v.text_box("what", a.undo_note, .Fill, .Hug, note)
+        v.button_box("undo", "Undo", .Fixed(60.0), .Fixed(44.0), undo, .Undo)
+    }
+}
+
+priv fn TooD.tabs(a: TooD, mut v: ui.View<Msg>) {
+    v.row("tabs", ui.Box { h: .Fixed(56.0) }) { mut v =>
+        for i in 0..4u64 {
+            let tab: Tab = match i { 0 => .Today, 1 => .Upcoming, 2 => .Projects, _ => .Search }
+            let name = match i { 0 => "Today", 1 => "Upcoming", 2 => "Projects", _ => "Search" }
+            let mark: Icon = match i { 0 => .Today, 1 => .Upcoming, 2 => .Projects, _ => .Search }
+            let on = match a.tab { .Today => i == 0, .Upcoming => i == 1, .Projects => i == 2, .Search => i == 3 }
+            let c = if on { accent(a.paint) } else { faint(a.paint) }
+            let press = v.style(ui.Style { bg: .Some(mist(a.paint)), pressed_bg: .Some(line(a.paint)), radius: 12.0 })
+            let above = v.style(ui.Style { bg: .Some(if on { accent(a.paint) } else { mist(a.paint) }), radius: 1.5 })
+            let label = v.style(ui.Style { color: .Some(c), font: ui.Font.aligned(12.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center) })
+            v.col(name, ui.Box { h: .Fixed(56.0), gap: 3.0, align: .Center, style: press }) { mut v =>
+                v.on_click(.Show(tab))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                v.rect("above", ui.Box { w: .Fixed(24.0), h: .Fixed(3.0), style: above })
+                icon(mut v, "icon", mark, 24.0, c)
+                v.text_box("name", name, .Fill, .Hug, label)
+            }
+        }
+    }
+}
+
+priv fn TooD.list(a: TooD, mut v: ui.View<Msg>) {
+    let room = a.rows
+    match a.tab {
+        .Today => {
+            let late = a.store.due_between(0, a.today - 1)
+            let now = a.store.due_between(a.today, a.today)
+            if !late.is_empty() { a.group(mut v, "Overdue", some_of(mut room, late.clone())) }
+            if !now.is_empty() && room > 0 { a.group(mut v, day_title(a.today, a.today), some_of(mut room, now.clone())) }
+            if late.is_empty() && now.is_empty() { empty_page(mut v, a.paint, "Your day is clear", "Tap + to add a task. A time like 6pm also sets a reminder.") }
+        }
+        .Upcoming => {
+            // Every day is there, also a free one; `fit` adds more as the list is scrolled.
+            let all = a.store.due_between(a.start(), a.start() + 3650)
+            let i: u64 = 0
+            let day = a.start()
+            while room > 0 && day < a.start() + 3650 {
+                let group: Vec<tood.Task> = []
+                while i < all.len() && all[i].due == day {
+                    group.push(all[i].clone())
+                    i += 1
+                }
+                a.day_block(mut v, day, some_of(mut room, group))
+                room -= std.num.min(room, 1)
+                day += 1
+            }
+        }
+        .Projects => {
+            if a.finished { a.finished_page(mut v) } else if a.project is .Some(id) { a.project_page(mut v, id) } else { a.projects(mut v) }
+        }
+        .Search => {
+            let found = a.store.search(a.draft)
+            if !found.is_empty() {
+                a.group(mut v, "${found.len()} found", some_of(mut room, found.clone()))
+            } else if a.draft.trim().is_empty() {
+                empty_page(mut v, a.paint, "Find anything", "Type part of a name, a project or a label.")
+            } else {
+                empty_page(mut v, a.paint, "No open task matches", "Search looks at names, notes, projects and labels.")
+            }
+        }
+    }
+}
+
+/// A day with its tasks, and a button that adds one to it.
+priv fn TooD.day_block(a: TooD, mut v: ui.View<Msg>, day: i64, tasks: Vec<tood.Task>) {
+    let title = words(mut v, 14.0, ui.FACE_SEMIBOLD, if tasks.is_empty() { faint(a.paint) } else { ink(a.paint) })
+    v.col("day $day", ui.Box {}) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+            v.text_box("name", day_title(day, a.today), .Fill, .Hug, title)
+            icon_button(mut v, a.paint, "add", "Add to ${day_title(day, a.today)}", .Plus, .AddOn(day))
+        }
+        if !tasks.is_empty() { a.rows_of(mut v, tasks) }
+    }
+}
+
+priv fn day_title(day: i64, today: i64) -> str {
+    let d = std.time.civil_from_days(day)
+    let date = "${civil(d, "%A")} ${d.day.to_u64()} ${civil(d, "%B")}"
+    if day == today || day == today + 1 { "${day_words(day, today)}, $date" } else { date }
+}
+
+/// Tasks under one name, on one surface.
+priv fn TooD.group(a: TooD, mut v: ui.View<Msg>, name: str, tasks: Vec<tood.Task>) {
+    let title = words(mut v, 14.0, ui.FACE_SEMIBOLD, if name == "Overdue" { ochre(a.paint) } else { faint(a.paint) })
+    v.col(name, ui.Box { gap: 8.0 }) { mut v =>
+        // The page's own summary already names today.
+        if name != day_title(a.today, a.today) || !(a.tab is .Today) { v.text("name", name, title) }
+        a.rows_of(mut v, tasks)
+    }
+}
+
+priv fn TooD.rows_of(a: TooD, mut v: ui.View<Msg>, tasks: Vec<tood.Task>) {
+    let whole = card(mut v, a.paint)
+    v.col("rows", ui.Box { style: whole }) { mut v =>
+        let first = true
+        for t in tasks {
+            a.row(mut v, t, first)
+            first = false
+        }
+    }
+}
+
+/// The labels at the right end of a row: two at most, then how many more there are.
+priv fn tags(mut v: ui.View<Msg>, p: Paint, labels: Vec<str>) {
+    v.col("tags", ui.Box { w: .Hug, gap: 4.0, align: .End, pad: ui.Insets { left: 8.0 } }) { mut v =>
+        let shown = if labels.len() > 2 { 1 } else { labels.len() }
+        for i in 0..shown {
+            let l = labels[i]
+            tag(mut v, p, i, if l.len() > 16 { "${l[0..l.floor_char_boundary(15)]}…" } else { l.clone() })
+        }
+        if shown < labels.len() { tag(mut v, p, shown, "+${labels.len() - shown}") }
+    }
+}
+
+priv fn tag(mut v: ui.View<Msg>, p: Paint, i: u64, name: str) {
+    let chip = v.style(ui.Style { bg: .Some(mist(p)), radius: 7.0 })
+    let text = words(mut v, 13.0, ui.FACE_REGULAR, faint(p))
+    v.col_ix(i, ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 4.0), style: chip }) { mut v => v.text_box("name", name, .Hug, .Hug, text) }
+}
+
+/// Whether the row stands under its own day's heading, which then need not be repeated.
+priv fn TooD.under_day(a: TooD, t: tood.Task) -> bool {
+    a.task == 0 && !a.project.is_some() && t.due != tood.NO_DAY && ((a.tab is .Today && t.due == a.today) || a.tab is .Upcoming)
+}
+
+priv fn TooD.row(a: TooD, mut v: ui.View<Msg>, t: tood.Task, first: bool) {
+    let row = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)) })
+    let strip = v.style(ui.Style { bg: .Some(if t.priority < 4 { priority_color(a.paint, t.priority) } else { sheet(a.paint) }), radius: 2.0 })
+    let name = words(mut v, 17.0, ui.FACE_REGULAR, ink(a.paint))
+    let late = t.due != tood.NO_DAY && t.due < a.today
+    let small = words(mut v, 14.0, ui.FACE_REGULAR, if late { ochre(a.paint) } else { faint(a.paint) })
+    let clock = words(mut v, 14.0, ui.FACE_SEMIBOLD, accent(a.paint))
+    // The tick appears while the box is pressed.
+    let done = v.style(ui.Style {
+        bg: .Some(sheet(a.paint)), border: .Some(faint(a.paint)), border_w: 1.75, radius: 8.0
+        pressed_bg: .Some(accent(a.paint)), pressed_border: .Some(accent(a.paint)), color: .Some(sheet(a.paint))
+        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center), pad: middle(26.0, 14.0)
+    })
+    v.col_ix(t.id, ui.Box {}) { mut v =>
+        if !first { hairline(mut v, a.paint, 60.0) }
+        v.row("line", ui.Box { align: .Center, min_h: 58.0, gap: 0.0, pad: ui.Insets { left: 6.0, right: 12.0 }, style: row }) { mut v =>
+            v.on_click(.OpenTask(t.id))
+            v.rect("strip", ui.Box { w: .Fixed(4.0), h: .Fixed(30.0), style: strip })
+            // The box is small, but all of this square finishes the task.
+            v.col("done", ui.Box { w: .Fixed(50.0), h: .Fixed(54.0), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(.Complete(t.id))
+                v.button_box("box", "✓", .Fixed(26.0), .Fixed(26.0), done, .Complete(t.id))
+            }
+            v.col("text", ui.Box { gap: 2.0, pad: ui.Insets.xy(0.0, 9.0) }) { mut v =>
+                v.text("name", t.title, name)
+                let about = a.about(t)
+                let timed = a.under_day(t) && t.minute != tood.NO_TIME
+                if timed && !about.is_empty() {
+                    v.row("when", ui.Box { gap: 6.0 }) { mut v =>
+                        v.text_box("clock", clock_words(t.minute), .Hug, .Hug, clock)
+                        v.text_box("about", about, .Fill, .Hug, small)
+                    }
+                } else if timed {
+                    v.text("clock", clock_words(t.minute), clock)
+                } else if !about.is_empty() { v.text("about", about, small) }
+            }
+            if !t.labels.is_empty() { tags(mut v, a.paint, t.labels) }
+        }
+    }
+}
+
+/// The line under a task's name: when, where, labels and steps left.
+priv fn TooD.about(a: TooD, t: tood.Task) -> str {
+    let parts: Vec<str> = []
+    // The strip's color alone would not tell everyone.
+    if t.priority < 3 { parts.push(priority_word(t.priority)) }
+    if a.under_day(t) {
+        // The time stands in front, in its own color.
+        if t.every > 0 { parts.push(repeat_words(t.every, t.unit)) }
+    } else {
+        let when = when_words(t.due, t.minute, t.every, t.unit, a.today)
+        if !when.is_empty() { parts.push(when) }
+    }
+    if t.parent != 0 {
+        if a.task == 0 && a.store.find(t.parent) is .Some(i) { parts.push("step of ${a.store.tasks[i].title}") }
+    } else if t.project != tood.INBOX && !a.project.is_some() {
+        parts.push(a.store.project_name(t.project))
+    }
+    let steps = a.steps(t.id).len()
+    if steps > 0 { parts.push("$steps to go") }
+    std.text.join(parts, " · ")
+}
+
+priv fn TooD.steps(a: TooD, id: u64) -> Vec<tood.Task> {
+    let out: Vec<tood.Task> = []
+    for t in a.store.tasks { if t.parent == id && !t.done && !t.gone { out.push(t.clone()) } }
+    out
+}
+
+priv fn TooD.projects(a: TooD, mut v: ui.View<Msg>) {
+    let whole = card(mut v, a.paint)
+    if a.failed {
+        let note = words(mut v, 14.0, ui.FACE_REGULAR, ochre(a.paint))
+        v.text("sync-note", a.sync_note, note)
+    }
+    v.col("projects", ui.Box { style: whole }) { mut v =>
+        a.project_row(mut v, tood.INBOX, "Inbox", accent(a.paint), a.store.open_in(tood.INBOX), .OpenProject(tood.INBOX))
+        for p in a.store.projects { if !p.gone { a.project_row(mut v, p.id, p.name, project_color(a.paint, p.color), a.store.open_in(p.id), .OpenProject(p.id)) } }
+        hairline(mut v, a.paint, 16.0)
+        let press = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)) })
+        let new = words(mut v, 17.0, ui.FACE_SEMIBOLD, accent(a.paint))
+        v.row("new", ui.Box { h: .Fixed(56.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), style: press }) { mut v =>
+            v.on_click(.NewProject)
+            icon(mut v, "plus", .Plus, 20.0, accent(a.paint))
+            v.text_box("name", "New project", .Fill, .Hug, new)
+        }
+    }
+    let done: u64 = 0
+    for t in a.store.tasks { if t.done && !t.gone { done += 1 } }
+    v.col("finished", ui.Box { style: whole }) { mut v => a.project_row(mut v, tood.INBOX, "Completed tasks", line(a.paint), done, .ShowFinished) }
+}
+
+/// Finished tasks by the day they were finished. Tapping "Reopen" puts one back where it was.
+priv fn TooD.finished_page(a: TooD, mut v: ui.View<Msg>) {
+    let all = a.store.finished(a.rows)
+    if all.is_empty() { empty_page(mut v, a.paint, "Nothing completed yet", "Finished tasks wait here, in case you need one back.") }
+    let title = words(mut v, 14.0, ui.FACE_SEMIBOLD, faint(a.paint))
+    let name = words(mut v, 17.0, ui.FACE_REGULAR, faint(a.paint))
+    let whole = card(mut v, a.paint)
+    let again = v.style(ui.Style {
+        bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(accent(a.paint)), radius: 9.0
+        font: ui.Font.aligned(15.0, ui.FACE_SEMIBOLD, .Center), pad: middle(44.0, 15.0)
+    })
+    let i: u64 = 0
+    while i < all.len() {
+        let day = all[i].finished
+        v.col("day $day", ui.Box { gap: 8.0 }) { mut v =>
+            v.text("day", if day == tood.NO_DAY { "Earlier" } else { day_title(day, a.today) }, title)
+            v.col("rows", ui.Box { style: whole }) { mut v =>
+                let first = true
+                while i < all.len() && all[i].finished == day {
+                    let id = all[i].id
+                    v.col_ix(id, ui.Box {}) { mut v =>
+                        if !first { hairline(mut v, a.paint, 16.0) }
+                        v.row("line", ui.Box { align: .Center, gap: 8.0, min_h: 56.0, pad: ui.Insets { left: 16.0, top: 6.0, right: 4.0, bottom: 6.0 } }) { mut v =>
+                            v.text_box("name", all[i].title, .Fill, .Hug, name)
+                            v.button_box("again", "Reopen", .Fixed(76.0), .Fixed(44.0), again, .Reopen(id))
+                        }
+                    }
+                    first = false
+                    i += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn TooD.project_row(a: TooD, mut v: ui.View<Msg>, id: u64, name: str, c: ui.Color, n: u64, move msg: Msg) {
+    let row = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)) })
+    let mark = v.style(ui.Style { bg: .Some(c), radius: 2.0 })
+    let label = words(mut v, 17.0, ui.FACE_REGULAR, ink(a.paint))
+    let count = words(mut v, 15.0, ui.FACE_REGULAR, faint(a.paint))
+    v.col_ix(id, ui.Box {}) { mut v =>
+        if id != tood.INBOX { hairline(mut v, a.paint, 16.0) }
+        v.row("line", ui.Box { h: .Fixed(56.0), align: .Center, gap: 12.0, pad: ui.Insets { left: 16.0, right: 10.0 }, style: row }) { mut v =>
+            v.on_click(move msg)
+            v.rect("mark", ui.Box { w: .Fixed(4.0), h: .Fixed(24.0), style: mark })
+            v.text_box("name", name, .Fill, .Hug, label)
+            v.text("count", "$n", count)
+            icon(mut v, "open", .Open, 20.0, faint(a.paint))
+        }
+    }
+}
+
+priv fn TooD.project_page(a: TooD, mut v: ui.View<Msg>, id: u64) {
+    let room = a.rows
+    let loose: Vec<tood.Task> = []
+    for t in a.store.tasks {
+        if loose.len() == room { break }
+        if t.project == id && t.section == 0 && t.parent == 0 && !t.done && !t.gone { loose.push(t.clone()) }
+    }
+    room -= loose.len()
+    let any = !loose.is_empty()
+    if any { a.rows_of(mut v, loose) }
+    for x in a.sections_of(id) {
+        if room == 0 { break }
+        let inside: Vec<tood.Task> = []
+        for t in a.store.tasks { if t.section == x.id && t.parent == 0 && !t.done && !t.gone { inside.push(t.clone()) } }
+        a.section_block(mut v, x, some_of(mut room, inside))
+        any = true
+    }
+    if !any { empty_page(mut v, a.paint, "No open tasks here", "Tap + and it lands in this project.") }
+    let add = v.style(ui.Style {
+        bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(accent(a.paint)), radius: 14.0
+        font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center), pad: middle(48.0, 16.0)
+    })
+    v.button_box("new-section", "New section", .Fill, .Fixed(48.0), add, .NewSection)
+    if id != tood.INBOX {
+        let style = v.style(ui.Style {
+            bg: .Some(mist(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(plum(a.paint)), radius: 14.0
+            font: ui.Font.aligned(16.0, ui.FACE_REGULAR, .Center), pad: middle(48.0, 16.0)
+        })
+        let n = a.store.open_in(id)
+        v.button_box("remove", if a.sure { "Tap again to delete the project and its $n open tasks" } else { "Delete project" }, .Fill, .Fixed(48.0), style, .DeleteProject(id))
+    }
+}
+
+/// A section with its tasks. Tapping the name makes new tasks go there.
+priv fn TooD.section_block(a: TooD, mut v: ui.View<Msg>, x: tood.Section, tasks: Vec<tood.Task>) {
+    let on = a.section == x.id
+    let name = v.style(ui.Style {
+        bg: .Some(mist(a.paint)), color: .Some(if on { accent(a.paint) } else { faint(a.paint) })
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), pad: middle(44.0, 15.0)
+    })
+    let remove = v.style(ui.Style { bg: .Some(mist(a.paint)), color: .Some(plum(a.paint)), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), pad: middle(44.0, 14.0) })
+    v.col_ix(x.id, ui.Box {}) { mut v =>
+        v.row("head", ui.Box { align: .Center }) { mut v =>
+            v.button_box("name", if on { "${x.name}  ·  adding here" } else { x.name.clone() }, .Fill, .Fixed(44.0), name, .PickSection(x.id))
+            if on { v.button_box("remove", "Delete section", .Fixed(110.0), .Fixed(44.0), remove, .DeleteSection(x.id)) }
+        }
+        if !tasks.is_empty() { a.rows_of(mut v, tasks) }
+    }
+}
+
+priv fn TooD.detail(a: TooD, mut v: ui.View<Msg>, t: tood.Task) {
+    let whole = card(mut v, a.paint)
+    let press = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)) })
+    let name = words(mut v, 21.0, ui.FACE_SEMIBOLD, ink(a.paint))
+    let plain = words(mut v, 16.0, ui.FACE_REGULAR, if t.note.is_empty() { faint(a.paint) } else { ink(a.paint) })
+    v.col("what", ui.Box { style: whole }) { mut v =>
+        v.col("name", ui.Box { min_h: 54.0, pad: ui.Insets.xy(16.0, 14.0), style: press }) { mut v =>
+            v.on_click(.Edit(.Title))
+            v.text("text", t.title, name)
+        }
+        hairline(mut v, a.paint, 16.0)
+        v.col("note", ui.Box { min_h: 50.0, pad: ui.Insets.xy(16.0, 15.0), style: press }) { mut v =>
+            v.on_click(.Edit(.Note))
+            v.text("text", if t.note.is_empty() { "Add a note" } else { t.note.clone() }, plain)
+        }
+    }
+
+    let sections = a.sections_of(t.project)
+    v.col("facts", ui.Box { style: whole }) { mut v =>
+        let when = when_words(t.due, tood.NO_TIME, t.every, t.unit, a.today)
+        a.fact(mut v, "Date", if when.is_empty() { "None" } else { when }, .When, a.panel is .When, true)
+        if a.panel is .When {
+            v.row("days", choices_box()) { mut v =>
+                choice(mut v, a.paint, "Today", t.due == a.today, .Due(a.today))
+                choice(mut v, a.paint, "Tomorrow", t.due == a.today + 1, .Due(a.today + 1))
+                choice(mut v, a.paint, "None", t.due == tood.NO_DAY, .Due(tood.NO_DAY))
+                choice(mut v, a.paint, "Type it", false, .Edit(.When))
+            }
+            a.month_to_pick(mut v, t.due)
+        }
+        a.fact(mut v, "Time", if t.minute == tood.NO_TIME { "None" } else { clock_words(t.minute) }, .Time, a.panel is .Time, false)
+        if a.panel is .Time {
+            v.row("nudge", choices_box()) { mut v =>
+                choice(mut v, a.paint, "−1 h", false, .Nudge(-60))
+                choice(mut v, a.paint, "−5 min", false, .Nudge(-5))
+                choice(mut v, a.paint, "+5 min", false, .Nudge(5))
+                choice(mut v, a.paint, "+1 h", false, .Nudge(60))
+            }
+            v.row("clock", choices_box()) { mut v =>
+                for hour in [9i64, 12, 15, 18] { choice(mut v, a.paint, clock_words(hour * 60), t.minute == hour * 60, .SetMinute(hour * 60)) }
+            }
+            v.row("other", choices_box()) { mut v =>
+                choice(mut v, a.paint, "No time", t.minute == tood.NO_TIME, .SetMinute(tood.NO_TIME))
+                choice(mut v, a.paint, "Type it", false, .Edit(.When))
+            }
+        }
+        a.fact(mut v, "Priority", priority_word(t.priority), .Priority, a.panel is .Priority, false)
+        if a.panel is .Priority {
+            v.row("levels", choices_box()) { mut v =>
+                for n in 1..5u64 { choice(mut v, a.paint, priority_word(n), t.priority == n, .Priority(n)) }
+            }
+        }
+        a.fact(mut v, "Labels", if t.labels.is_empty() { "None" } else { std.text.join(t.labels, ", ") }, .Labels, a.panel is .Labels, false)
+        if a.panel is .Labels {
+            let labels = a.store.labels()
+            let i: u64 = 0
+            while i < labels.len() {
+                v.row_ix(i, choices_box()) { mut v =>
+                    for k in i..std.num.min(i + 3, labels.len()) {
+                        choice(mut v, a.paint, labels[k], t.labels.contains(labels[k]), .ToggleLabel(labels[k].clone()))
+                    }
+                }
+                i += 3
+            }
+            v.row("new-label", choices_box()) { mut v => choice(mut v, a.paint, "New label", a.edit is .Label, .Edit(.Label)) }
+        }
+        if t.parent == 0 {
+            a.fact(mut v, "Project", a.store.project_name(t.project), .Project, a.panel is .Project, false)
+            if a.panel is .Project {
+                v.col("places", choices_box()) { mut v =>
+                    choice(mut v, a.paint, "Inbox", t.project == tood.INBOX, .Move(tood.INBOX))
+                    for p in a.store.projects {
+                        if p.gone { continue }
+                        v.col_ix(p.id, ui.Box {}) { mut v => choice(mut v, a.paint, p.name, t.project == p.id, .Move(p.id)) }
+                    }
+                }
+            }
+            if !sections.is_empty() {
+                a.fact(mut v, "Section", if t.section == 0 { "None" } else { a.section_name(t.section) }, .Section, a.panel is .Section, false)
+                if a.panel is .Section {
+                    v.col("sections", choices_box()) { mut v =>
+                        choice(mut v, a.paint, "None", t.section == 0, .Place(0))
+                        for x in sections {
+                            v.col_ix(x.id, ui.Box {}) { mut v => choice(mut v, a.paint, x.name, t.section == x.id, .Place(x.id)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let steps = a.steps(t.id)
+    if !steps.is_empty() { a.group(mut v, "Steps", steps) }
+    let step = v.style(ui.Style {
+        bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(accent(a.paint)), radius: 14.0
+        font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center), pad: middle(48.0, 16.0)
+    })
+    v.button_box("add-step", "Add a step", .Fill, .Fixed(48.0), step, .Edit(.Step))
+    let remove = v.style(ui.Style {
+        bg: .Some(mist(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(plum(a.paint)), radius: 14.0
+        font: ui.Font.aligned(16.0, ui.FACE_REGULAR, .Center), pad: middle(48.0, 16.0)
+    })
+    v.button_box("remove", "Delete task", .Fill, .Fixed(48.0), remove, .Delete(t.id))
+}
+
+/// Where the choices of an unfolded line go.
+priv fn choices_box() -> ui.Box { ui.Box { gap: 8.0, pad: ui.Insets { left: 12.0, right: 12.0, bottom: 12.0 } } }
+
+/// One thing about the task and its value. Tapping it unfolds the choices.
+priv fn TooD.fact(a: TooD, mut v: ui.View<Msg>, name: str, value: str, panel: Panel, open: bool, first: bool) {
+    let press = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)) })
+    let label = words(mut v, 16.0, ui.FACE_REGULAR, faint(a.paint))
+    let text = v.style(ui.Style { color: .Some(ink(a.paint)), font: ui.Font.aligned(16.0, ui.FACE_REGULAR, .Right) })
+    v.col(name, ui.Box {}) { mut v =>
+        if !first { hairline(mut v, a.paint, 16.0) }
+        v.row("line", ui.Box { min_h: 52.0, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 6.0, right: 10.0, bottom: 6.0 }, style: press }) { mut v =>
+            v.on_click(.Unfold(if open { Panel.Shut } else { panel }))
+            v.describe(if open { ui.EXPANDED } else { 0 }, "")
+            v.text_box("name", name, .Fixed(76.0), .Hug, label)
+            v.text_box("value", value, .Fill, .Hug, text)
+            icon(mut v, "fold", if open { .Close } else { .Open }, 20.0, faint(a.paint))
+        }
+    }
+}
+
+priv fn choice(mut v: ui.View<Msg>, p: Paint, name: str, on: bool, move msg: Msg) {
+    let style = pill(mut v, p, on, 44.0)
+    v.button_box(name, name, .Fill, .Fixed(44.0), style, move msg)
+}
+
+impl ui.App<Msg> for TooD {
+    fn draw(s: TooD, mut v: ui.View<Msg>) {
+        s.view(mut v) { mut v =>
+            let style = v.style(entry_style(s.draft.is_empty(), s.paint))
+            v.field("draft", s.hint(), s.draft, ui.FieldSpec { h: .Fixed(48.0), style }) { move text => Msg.Draft(move text) }
+        }
+    }
+    fn on(mut s: TooD, msg: Msg, mut cmds: ui.Cmds<Msg>) { s.update(msg, mut cmds) }
+}
+
+priv fn type_line(mut w: ui.Scene<Msg>, mut a: TooD, text: str) {
+    ui.dispatch(mut w, mut a, .Draft(text.clone()))
+    ui.dispatch(mut w, mut a, .Submit)
+}
+
+test "a typed line lands where you are, and unusable text stays in the field" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Call mum")
+    assert p.app.store.tasks[0].due == 20812
+    ui.dispatch(mut p.surface.window, mut p.app, .Show(.Projects))
+    type_line(mut p.surface.window, mut p.app, "#Garden")
+    let garden = p.app.store.projects[0].id
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenProject(garden))
+    type_line(mut p.surface.window, mut p.app, "Plant bulbs")
+    assert p.app.store.tasks[1].project == garden && p.app.store.tasks[1].due == tood.NO_DAY
+    type_line(mut p.surface.window, mut p.app, "tomorrow p1")
+    assert p.app.store.tasks.len() == 2 && p.app.draft == "tomorrow p1"
+}
+
+test "a project goes only after a second tap" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Plant bulbs #Garden")
+    let id = p.app.store.projects[0].id
+    ui.dispatch(mut p.surface.window, mut p.app, .DeleteProject(id))
+    assert !p.app.store.projects[0].gone
+    ui.dispatch(mut p.surface.window, mut p.app, .Back)
+    ui.dispatch(mut p.surface.window, mut p.app, .DeleteProject(id))
+    assert !p.app.store.projects[0].gone
+    ui.dispatch(mut p.surface.window, mut p.app, .DeleteProject(id))
+    assert p.app.store.projects[0].gone && p.app.store.tasks[0].gone
+}
+
+test "a task can be renamed, dated by typing and given steps" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Trip")
+    let id = p.app.store.tasks[0].id
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenTask(id))
+    type_line(mut p.surface.window, mut p.app, "Pack bags")
+    assert p.app.store.tasks[1].parent == id
+    ui.dispatch(mut p.surface.window, mut p.app, .Edit(.When))
+    type_line(mut p.surface.window, mut p.app, "monday 9am")
+    assert p.app.store.tasks[0].due == 20815 && p.app.store.tasks[0].minute == 540
+    ui.dispatch(mut p.surface.window, mut p.app, .Edit(.Title))
+    assert p.app.draft == "Trip"
+    type_line(mut p.surface.window, mut p.app, "Trip to Izmir")
+    assert p.app.store.tasks[0].title == "Trip to Izmir" && p.app.store.tasks[0].due == 20815
+}
+
+test "days and times read naturally" {
+    assert day_words(20813, 20812) == "Tomorrow"
+    assert day_words(20815, 20812) == "Mon"
+    assert day_words(20823, 20812) == "5 Jan"
+    assert clock_words(545) == "09:05"
+}
+
+test "a new task takes the day and project chosen in the popup, and typed ones win" {
+    let p = Phone.open([], 20812, 5)
+    ui.dispatch(mut p.surface.window, mut p.app, .AddOn(20814))
+    assert p.app.popup && p.app.to_day == 20814
+    type_line(mut p.surface.window, mut p.app, "Call mum")
+    type_line(mut p.surface.window, mut p.app, "Pay rent tomorrow")
+    assert p.app.store.tasks[0].due == 20814 && p.app.store.tasks[1].due == 20813
+    // It stays open for the next task.
+    assert p.app.popup && p.app.note == "Added: Pay rent"
+    ui.dispatch(mut p.surface.window, mut p.app, .Back)
+    assert !p.app.popup && p.app.tab is .Today
+}
+
+test "a project can be made on its own, or in the middle of typing a task" {
+    let p = Phone.open([], 20812, 5)
+    ui.dispatch(mut p.surface.window, mut p.app, .Show(.Projects))
+    ui.dispatch(mut p.surface.window, mut p.app, .NewProject)
+    type_line(mut p.surface.window, mut p.app, "Summer house")
+    let house = p.app.store.projects[0].id
+    assert !p.app.popup && p.app.project == .Some(house)
+    ui.dispatch(mut p.surface.window, mut p.app, .Add)
+    assert p.app.to_project == house
+    ui.dispatch(mut p.surface.window, mut p.app, .Draft("Buy paint"))
+    ui.dispatch(mut p.surface.window, mut p.app, .NewProject)
+    type_line(mut p.surface.window, mut p.app, "Garden")
+    assert p.app.popup && p.app.draft == "Buy paint"
+    ui.dispatch(mut p.surface.window, mut p.app, .Submit)
+    assert p.app.store.tasks[0].project == p.app.store.projects[1].id
+}
+
+test "a new section takes the next tasks, and a task can be placed or left out" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "#Work")
+    let work = p.app.store.projects[0].id
+    ui.dispatch(mut p.surface.window, mut p.app, .Show(.Projects))
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenProject(work))
+    ui.dispatch(mut p.surface.window, mut p.app, .NewSection)
+    type_line(mut p.surface.window, mut p.app, "Waiting")
+    let x = p.app.store.sections[0].id
+    assert p.app.section == x && !p.app.naming
+    type_line(mut p.surface.window, mut p.app, "Reply from legal")
+    assert p.app.store.tasks[0].section == x && p.app.store.tasks[0].project == work
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenTask(p.app.store.tasks[0].id))
+    ui.dispatch(mut p.surface.window, mut p.app, .Place(0))
+    assert p.app.store.tasks[0].section == 0
+    ui.dispatch(mut p.surface.window, mut p.app, .Show(.Today))
+    type_line(mut p.surface.window, mut p.app, "Elsewhere")
+    assert p.app.store.tasks[1].section == 0
+}
+
+test "labels can be added and taken off later" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Trip @fun")
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenTask(p.app.store.tasks[0].id))
+    ui.dispatch(mut p.surface.window, mut p.app, .Edit(.Label))
+    type_line(mut p.surface.window, mut p.app, "@next summer")
+    assert p.app.store.tasks[0].labels.len() == 2 && p.app.store.tasks[0].labels[1] == "next-summer"
+    ui.dispatch(mut p.surface.window, mut p.app, .ToggleLabel("fun"))
+    assert p.app.store.tasks[0].labels.len() == 1
+}
+
+test "a completed task can be opened again from its list" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Call mum")
+    let id = p.app.store.tasks[0].id
+    ui.dispatch(mut p.surface.window, mut p.app, .Complete(id))
+    ui.dispatch(mut p.surface.window, mut p.app, .Show(.Projects))
+    ui.dispatch(mut p.surface.window, mut p.app, .ShowFinished)
+    assert p.app.heading() == "Completed"
+    ui.dispatch(mut p.surface.window, mut p.app, .Reopen(id))
+    assert !p.app.store.tasks[0].done
+    ui.dispatch(mut p.surface.window, mut p.app, .Back)
+    assert !p.app.finished
+}

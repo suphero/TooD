@@ -1,0 +1,51 @@
+/// The API as WebAssembly for Cloudflare. cloud/worker.js calls `tood_handle` and keeps the records.
+namespace tood_cloud
+
+/// Functions that worker.js provides. `since` returns the length of a result that `take` then copies.
+extern service Js {
+    fn since(seen: u64) -> u32 = "tood_since"
+    fn next_id() -> u64 = "tood_next_id"
+    fn write(changes: [u8], next_id: u64) -> u32 = "tood_write"
+    fn take(mut out: [u8]) -> () = "tood_take"
+    fn reply(text: [u8]) -> () = "tood_reply"
+}
+
+layer InCloudflare: tood_api.Records needs { Js } {
+    fn since(seen: u64) -> tood.Changes fails { tood_api.Broken } {
+        let text = Vec.filled<u8>(Js.since(seen).to_u64(), 0)
+        Js.take(mut text)
+        let s = std.text.from_utf8(text) catch { _ => fail tood_api.Broken {} }
+        std.json.decode<tood.Changes>(s) catch { _ => fail tood_api.Broken {} }
+    }
+    fn next_id() -> u64 fails { tood_api.Broken } { Js.next_id() }
+    fn write(c: tood.Changes, next_id: u64) -> () fails { tood_api.Broken } {
+        if Js.write(std.bytes.of_str(std.json.encode(c)), next_id) == 0 { fail tood_api.Broken {} }
+    }
+}
+
+/// What worker.js passes on. It has already checked the token.
+@derive(std.Json)
+struct Call {
+    method: str
+    target: str
+    body: str = ""
+}
+
+/// Answers one call through `Js.reply`: three digits of HTTP status, then the body.
+@export("tood_handle")
+pub fn handle(call: [u8]) needs { Js } { Js.reply(std.bytes.of_str(answer(call))) }
+
+priv fn answer(call: [u8]) -> str needs { Js } {
+    let c = std.json.decode<Call>(std.text.from_utf8_lossy(call)) catch { _ => return "400" }
+    let method: http.Method = match c.method {
+        "GET" => .Get
+        "POST" => .Post
+        "PUT" => .Put
+        "DELETE" => .Delete
+        _ => return "405"
+    }
+    provide { InCloudflare, tood_api.ApiOnRecords, tood_api.Api.Http.App } {
+        let r = http.call(method, c.target, "Content-Type: application/json\r\n", c.body)
+        "${r.status}${std.text.from_utf8_lossy(r.body.as_bytes())}"
+    }
+}

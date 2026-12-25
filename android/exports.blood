@@ -1,0 +1,69 @@
+/// The C entry points `BloodView` calls, on its own render thread. The app is `../android.blood`.
+namespace tood_android
+
+extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view" }
+
+/// Copies `from` when it fits. The host asks for the size first with an empty `out`.
+priv fn copy_out(from: [u8], mut out: [u8]) -> u64 {
+    if from.len() <= out.len() { for i in 0..from.len() { out[i] = from[i] } }
+    from.len()
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    Bridge.register(vm)
+}
+
+/// `MainActivity` passes the file's path as the snapshot.
+@export("blood_android_open")
+pub fn open(path: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let random = std.time.wall_ns().to_u64()
+        std.hot.box_new(tood_app.AndroidPhone.open(std.text.from_utf8_lossy(path), tood_app.local_day(), random))
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<tood_app.AndroidPhone>(handle) }
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduce_motion: bool, data: [u8],
+) -> u32 {
+    provide { ui.WindowHost, std.sys.SystemFs, std.sys.Clock.Live } {
+        let today = tood_app.local_day()
+        std.hot.with_box_mut<tood_app.AndroidPhone, u32>(handle) { mut p =>
+            p.on_day(today)
+            let reply = p.event(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns }, reduce_motion, data)
+            p.save()
+            reply
+        }
+    }
+}
+
+/// The list is already on disk, so a recreated activity only needs the path again.
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let path = std.hot.with_box<tood_app.AndroidPhone, str>(handle) { p => p.file.clone() }
+    copy_out(std.bytes.of_str(path), mut out)
+}
+
+@export("blood_android_editor")
+pub fn editor(handle: u64, mut out: [u8]) -> u64 {
+    let ticket = match std.hot.try_box_ticket(handle, std.hot.box_key<tood_app.AndroidPhone>()) {
+        .Claimed(t) => move t
+        .Invalid => return 0
+        .Busy => return 0
+    }
+    let (lease, p) = std.hot.box_open(move ticket)
+    let n = p.screen.draft.write(p.surface, p.screen.app.field(), mut out)
+    std.hot.box_restore(move lease, move p)
+    n
+}
+
+@export("blood_android_reader")
+pub fn reader(handle: u64, mut out: [u8]) -> u64 {
+    let tree = std.hot.with_box<tood_app.AndroidPhone, Vec<u8>>(handle) { p => p.tree.clone() }
+    copy_out(tree, mut out)
+}

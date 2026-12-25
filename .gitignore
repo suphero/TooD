@@ -1,0 +1,23 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/build/
+/android/native/
+# Wrangler keeps account details here.
+.wrangler/
+.dev.vars*
+.env*
+node_modules/
+/cloud/api.wasm
+.DS_Store
+__pycache__/
+*.mobileprovision
+*.p12
+*.p8
+*.keystore
+*.jks

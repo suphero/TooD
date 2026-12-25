@@ -1,0 +1,212 @@
+/// Turns one typed line into a task: "Write report tomorrow 3pm p1 #Work @office every monday".
+namespace tood
+
+pub struct Quick {
+    title: str = ""
+    /// Empty when no project was named.
+    project: str = ""
+    labels: Vec<str> = []
+    priority: u64 = 4
+    due: i64 = -1
+    minute: i64 = -1
+    /// Only a time was typed; `due` is then today.
+    time_only: bool = false
+    every: u64 = 0
+    unit: u64 = 0
+}
+
+const WEEKDAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+const MONTH_NAMES: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+/// Words that are not understood stay in the title, so nothing typed is lost.
+pub fn parse(text: str, today: i64) -> Quick {
+    let q = Quick {}
+    let words: Vec<str> = []
+    for w in text.split(" ") { if !w.trim().is_empty() { words.push(w.trim().clone()) } }
+    let kept: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let used = take(mut q, words, i, today)
+        if used == 0 { kept.push(words[i].clone()) }
+        i += std.num.max(used, 1)
+    }
+    // "3pm" alone means the next time it is 3pm; the day is today.
+    if q.minute != NO_TIME && q.due == NO_DAY {
+        q.due = today
+        q.time_only = true
+    }
+    q.title = std.text.join(kept, " ")
+    q
+}
+
+/// How many words from `i` were understood and stored in `q`.
+priv fn take(mut q: Quick, words: Vec<str>, i: u64, today: i64) -> u64 {
+    let raw = words[i].clone()
+    let w = std.text.lower(raw)
+    let next = if i + 1 < words.len() { std.text.lower(words[i + 1]) } else { "" }
+    let third = if i + 2 < words.len() { std.text.lower(words[i + 2]) } else { "" }
+    if raw.len() > 1 && raw.starts_with("#") { q.project = raw[1..raw.len()].clone(); return 1 }
+    if raw.len() > 1 && raw.starts_with("@") {
+        let label = raw[1..raw.len()].clone()
+        if !q.labels.contains(label) { q.labels.push(label) }
+        return 1
+    }
+    if w.len() == 2 && w.starts_with("p") && w.byte(1) >= '1' && w.byte(1) <= '4' {
+        q.priority = (w.byte(1) - '0').to_u64()
+        return 1
+    }
+    if w == "today" { q.due = today; return 1 }
+    if w == "tomorrow" { q.due = today + 1; return 1 }
+    if weekday_named(w, false) is .Some(d) { q.due = coming(d, today); return 1 }
+    if w == "next" && weekday_named(next, true) is .Some(d) { q.due = coming(d, today); return 2 }
+    if w == "in" && unit_named(third) is .Some(u) {
+        let n = number(next) ?? 0
+        if n == 0 || n > 999 { return 0 }
+        q.due = if u == MONTHS {
+            std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(today), n.to_i64()))
+        } else {
+            today + n.to_i64() * (if u == WEEKS { 7 } else { 1 })
+        }
+        return 3
+    }
+    if w == "every" { return repeat(mut q, next, third, today) }
+    if month_named(w) is .Some(m) {
+        let d = number(next) ?? 0
+        if day_in_year(m, d, today) is .Some(due) { q.due = due; return 2 }
+        return 0
+    }
+    if clock(w) is .Some(m) { q.minute = m; return 1 }
+    if w == "at" && clock(next) is .Some(m) { q.minute = m; return 2 }
+    0
+}
+
+priv fn repeat(mut q: Quick, next: str, third: str, today: i64) -> u64 {
+    if weekday_named(next, true) is .Some(d) {
+        q.every = 1
+        q.unit = WEEKS
+        q.due = coming(d, today)
+        return 2
+    }
+    if next == "weekday" || next == "workday" {
+        q.every = 1
+        q.unit = WORKDAYS
+        if q.due == NO_DAY { q.due = next_due(today - 1, 1, WORKDAYS, today - 1) }
+        return 2
+    }
+    if unit_named(next) is .Some(u) {
+        q.every = 1
+        q.unit = u
+        if q.due == NO_DAY { q.due = today }
+        return 2
+    }
+    let n = number(next) ?? 0
+    if n > 0 && n <= 999 && unit_named(third) is .Some(u) {
+        q.every = n
+        q.unit = u
+        if q.due == NO_DAY { q.due = today }
+        return 3
+    }
+    0
+}
+
+priv fn number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    let n = std.num.parse_u64(s) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    .Some(n)
+}
+
+/// Short names such as "mon" count only after "next" or "every"; alone they may be ordinary words.
+priv fn weekday_named(w: str, short: bool) -> Option<i64> {
+    for i in 0..7u64 {
+        if w == WEEKDAYS[i] || (short && w == WEEKDAYS[i][0..3]) { return .Some(i.to_i64()) }
+    }
+    .None
+}
+
+priv fn month_named(w: str) -> Option<u64> {
+    if w.len() < 3 { return .None }
+    let full = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+    for i in 0..12u64 { if w == MONTH_NAMES[i] || w == full[i] { return .Some(i + 1) } }
+    .None
+}
+
+priv fn unit_named(w: str) -> Option<u64> {
+    if w == "day" || w == "days" { return .Some(DAYS) }
+    if w == "week" || w == "weeks" { return .Some(WEEKS) }
+    if w == "month" || w == "months" { return .Some(MONTHS) }
+    .None
+}
+
+/// The next such weekday after today.
+priv fn coming(weekday: i64, today: i64) -> i64 {
+    let ahead = (weekday - weekday_of(today) + 7) % 7
+    today + (if ahead == 0 { 7 } else { ahead })
+}
+
+/// That date this year, or next year if it has passed. None for dates like Feb 30.
+priv fn day_in_year(month: u64, d: u64, today: i64) -> Option<i64> {
+    if d == 0 || d > 31 { return .None }
+    let year = std.time.civil_from_days(today).year
+    for y in year..year + 2 {
+        let date = std.time.parse_date("$y-${two(month)}-${two(d)}") catch { std.Malformed { .. } => continue }
+        let n = std.time.days_from_civil(date)
+        if n >= today { return .Some(n) }
+    }
+    .None
+}
+
+pub fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// "3pm", "3:30pm" or "15:00", in minutes after midnight.
+priv fn clock(w: str) -> Option<i64> {
+    let pm = w.ends_with("pm")
+    let half = pm || w.ends_with("am")
+    let body = if half { w[0..w.len() - 2].clone() } else { w.clone() }
+    let parts = body.split(":")
+    if parts.len() > 2 || (parts.len() == 1 && !half) { return .None }
+    let .Some(h) = number(parts[0]) else { return .None }
+    let m: u64 = 0
+    if parts.len() == 2 {
+        let .Some(given) = number(parts[1]) else { return .None }
+        if parts[1].len() != 2 { return .None }
+        m = given
+    }
+    if m > 59 || h > 23 || (half && (h == 0 || h > 12)) { return .None }
+    let hour = if half { h % 12 + (if pm { 12 } else { 0 }) } else { h }
+    .Some((hour * 60 + m).to_i64())
+}
+
+// Friday 25 December 2026.
+const FRI: i64 = 20812
+
+test "one line fills in everything" {
+    let q = parse("Write report tomorrow 3pm p1 #Work @office", FRI)
+    assert q.title == "Write report"
+    assert q.due == FRI + 1 && q.minute == 900 && q.priority == 1
+    assert q.project == "Work" && q.labels.len() == 1 && q.labels[0] == "office"
+}
+
+test "repeats" {
+    let q = parse("Team call every monday 15:00", FRI)
+    assert weekday_of(FRI) == 4
+    assert q.title == "Team call" && q.every == 1 && q.unit == WEEKS && q.due == FRI + 3 && q.minute == 900
+    let two_weeks = parse("Water plants every 2 weeks", FRI)
+    assert two_weeks.every == 2 && two_weeks.unit == WEEKS && two_weeks.due == FRI
+    assert parse("Standup every weekday", FRI).unit == WORKDAYS
+}
+
+test "dates" {
+    assert parse("Dentist jan 5", FRI).due == FRI + 11
+    assert parse("Party dec 24", FRI).due == FRI + 364
+    assert parse("Call in 3 days", FRI).due == FRI + 3
+    assert parse("Gym friday", FRI).due == FRI + 7
+}
+
+test "what is not understood stays in the title" {
+    let odd = parse("Buy p5 25:00 feb 30 in may every", FRI)
+    assert odd.title == "Buy p5 25:00 feb 30 in may every"
+    assert odd.due == NO_DAY && odd.minute == NO_TIME
+    assert parse("Çiçekleri sula", FRI).title == "Çiçekleri sula"
+    assert parse("tomorrow p1", FRI).title.is_empty()
+}

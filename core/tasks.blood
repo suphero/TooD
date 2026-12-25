@@ -1,0 +1,538 @@
+/// TooD's data and rules: tasks, projects, repeats and the saved file. Nothing here draws.
+namespace tood
+
+pub const NO_DAY: i64 = -1
+pub const NO_TIME: i64 = -1
+pub const INBOX: u64 = 0
+
+/// Units for `Task.unit`; `Task.every` counts them and 0 means "does not repeat".
+pub const DAYS: u64 = 0
+pub const WORKDAYS: u64 = 1
+pub const WEEKS: u64 = 2
+pub const MONTHS: u64 = 3
+
+@derive(std.Json)
+pub struct Task {
+    id: u64
+    title: str
+    done: bool = false
+    note: str = ""
+    project: u64 = 0
+    section: u64 = 0
+    /// The task this one is a step of, or 0.
+    parent: u64 = 0
+    labels: Vec<str> = []
+    /// 1 is most urgent, 4 is normal.
+    priority: u64 = 4
+    /// A local day number, so changing time zone never moves a task to another day.
+    due: i64 = -1
+    minute: i64 = -1
+    every: u64 = 0
+    unit: u64 = 0
+    /// The local day it was finished, or -1.
+    finished: i64 = -1
+    /// The server's change number for this version, 0 if it was never there.
+    rev: u64 = 0
+    /// Nonzero while the server lacks this version; a later edit gets a higher number.
+    edit: u64 = 0
+    /// Deleted. Kept so that other devices learn of it.
+    gone: bool = false
+}
+
+@derive(std.Json)
+pub struct Project {
+    id: u64
+    name: str
+    color: u64 = 0
+    /// The server's change number for this version, 0 if it was never there.
+    rev: u64 = 0
+    /// Nonzero while the server lacks this version; a later edit gets a higher number.
+    edit: u64 = 0
+    /// Deleted. Kept so that other devices learn of it.
+    gone: bool = false
+}
+
+@derive(std.Json)
+pub struct Section {
+    id: u64
+    project: u64
+    name: str
+    /// The server's change number for this version, 0 if it was never there.
+    rev: u64 = 0
+    /// Nonzero while the server lacks this version; a later edit gets a higher number.
+    edit: u64 = 0
+    /// Deleted. Kept so that other devices learn of it.
+    gone: bool = false
+}
+
+@derive(std.Json)
+pub struct Store {
+    next_id: u64 = 1
+    tasks: Vec<Task> = []
+    projects: Vec<Project> = []
+    sections: Vec<Section> = []
+    /// This device's part of every id it makes, so two devices never make the same one.
+    device: u64 = 0
+    edits: u64 = 0
+    /// The last server change this device has seen.
+    seen: u64 = 0
+    /// Where this device syncs, and the key for it. Never sent as a record.
+    server: str = ""
+    token: str = ""
+    /// This device's settings (settings.blood): 0 looks like the phone, 1 is light, 2 is dark.
+    look: u64 = 0
+    /// The accent color's number (tood.blood).
+    accent: u64 = 0
+    /// 1 keeps the menu solid on phones that have glass.
+    solid: u64 = 0
+    /// Minutes before a task that its reminder comes, or -1 for none.
+    early: i64 = 0
+}
+
+/// What a device sends, and what the server answers: records changed since `seen`.
+@derive(std.Json)
+pub struct Changes {
+    seen: u64 = 0
+    tasks: Vec<Task> = []
+    projects: Vec<Project> = []
+    sections: Vec<Section> = []
+}
+
+/// Reads a saved file, including the first version's plain list. An unreadable file is an error,
+/// so the caller can keep it instead of saving an empty list over it.
+pub fn Store.open(json: str) -> Store fails { std.json.Bad } {
+    if json.trim().is_empty() { return Store {} }
+    std.json.decode<Store>(json)?
+}
+
+pub fn Store.save(s: Store) -> str { std.json.encode(s) }
+
+pub fn Store.fresh_id(mut s: Store) -> u64 {
+    let id = s.device * ID_SPAN + s.next_id
+    s.next_id += 1
+    id
+}
+
+/// Ids stay below 2^53, which every JSON reader keeps exact.
+const ID_SPAN: u64 = 1_048_576
+
+/// Gives this device its random number on first start and renumbers what it already holds.
+pub fn Store.claim(mut s: Store, random: u64) {
+    if s.device != 0 { return }
+    s.device = random % 4_294_967_295 + 1
+    let shift = s.device * ID_SPAN
+    for i in 0..s.tasks.len() {
+        s.tasks[i].id += shift
+        if s.tasks[i].parent != 0 { s.tasks[i].parent += shift }
+        if s.tasks[i].project != INBOX { s.tasks[i].project += shift }
+        if s.tasks[i].section != 0 { s.tasks[i].section += shift }
+        s.tasks[i].edit = s.stamp()
+    }
+    for i in 0..s.projects.len() {
+        s.projects[i].id += shift
+        s.projects[i].edit = s.stamp()
+    }
+    for i in 0..s.sections.len() {
+        s.sections[i].id += shift
+        s.sections[i].project += shift
+        s.sections[i].edit = s.stamp()
+    }
+}
+
+pub fn Store.stamp(mut s: Store) -> u64 {
+    s.edits += 1
+    s.edits
+}
+
+/// Stores a new or changed task and marks it for sending.
+pub fn Store.put(mut s: Store, task: Task) {
+    let t = task.clone()
+    t.edit = s.stamp()
+    if s.find(t.id) is .Some(i) {
+        t.rev = s.tasks[i].rev
+        s.tasks[i] = move t
+    } else {
+        s.tasks.push(move t)
+    }
+}
+
+pub fn Store.find(s: Store, id: u64) -> Option<u64> {
+    for i in 0..s.tasks.len() { if s.tasks[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The project with this name, created if there is none. Case does not matter.
+pub fn Store.project_named(mut s: Store, name: str) -> u64 {
+    if std.text.eq_fold(name, "inbox") { return INBOX }
+    for p in s.projects { if !p.gone && std.text.eq_fold(p.name, name) { return p.id } }
+    let id = s.fresh_id()
+    s.projects.push(Project { id, name: name.clone(), color: s.projects.len(), edit: s.stamp() })
+    id
+}
+
+/// The project's section with this name, created if there is none.
+pub fn Store.section_named(mut s: Store, project: u64, name: str) -> u64 {
+    for x in s.sections { if x.project == project && !x.gone && std.text.eq_fold(x.name, name) { return x.id } }
+    let id = s.fresh_id()
+    s.sections.push(Section { id, project, name: name.clone(), edit: s.stamp() })
+    id
+}
+
+/// Deletes a section. Its tasks stay in the project.
+pub fn Store.remove_section(mut s: Store, id: u64) {
+    if id == 0 { return }
+    for i in 0..s.tasks.len() {
+        if s.tasks[i].section == id {
+            s.tasks[i].section = 0
+            s.tasks[i].edit = s.stamp()
+        }
+    }
+    for i in 0..s.sections.len() {
+        if s.sections[i].id == id && !s.sections[i].gone {
+            s.sections[i].gone = true
+            s.sections[i].edit = s.stamp()
+        }
+    }
+}
+
+/// A new task from a typed line; its project is created if needed. `put` stores it.
+pub fn Store.task_from(mut s: Store, q: Quick) -> Task {
+    let project = if q.project.is_empty() { INBOX } else { s.project_named(q.project) }
+    Task {
+        id: s.fresh_id(), title: q.title.clone(), project, labels: q.labels.clone(), priority: q.priority
+        due: q.due, minute: q.minute, every: q.every, unit: q.unit
+    }
+}
+
+/// The next day a repeating task falls on: the first one after both `from` and `today`.
+pub fn next_due(from: i64, every: u64, unit: u64, today: i64) -> i64 {
+    let step = std.num.max(every, 1).to_i64()
+    let start = if from == NO_DAY { today } else { from }
+    let n: i64 = 1
+    // Counting from `start` each time keeps Jan 31 on the last day of later months.
+    loop {
+        let day = if unit == MONTHS {
+            std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(start), n * step))
+        } else if unit == WEEKS {
+            start + n * step * 7
+        } else {
+            start + n * step
+        }
+        let free = unit == WORKDAYS && weekday_of(day) >= 5
+        if day > today && !free { return day }
+        n += 1
+    }
+}
+
+/// Monday is 0 and Sunday is 6. Day 0, 1 January 1970, was a Thursday.
+pub fn weekday_of(day: i64) -> i64 { (day + 3) % 7 }
+
+/// Marks a task done with its steps, or moves a repeating one to its next day.
+/// Returns the tasks as they were, for `restore`.
+pub fn Store.complete(mut s: Store, id: u64, today: i64) -> Vec<Task> {
+    let before: Vec<Task> = []
+    for i in 0..s.tasks.len() {
+        if s.tasks[i].id != id && s.tasks[i].parent != id { continue }
+        if s.tasks[i].done || s.tasks[i].gone { continue }
+        before.push(s.tasks[i].clone())
+        if s.tasks[i].id == id && s.tasks[i].every > 0 {
+            s.tasks[i].due = next_due(s.tasks[i].due, s.tasks[i].every, s.tasks[i].unit, today)
+        } else {
+            s.tasks[i].done = true
+            s.tasks[i].finished = today
+        }
+        s.tasks[i].edit = s.stamp()
+    }
+    // The steps of a repeating task start over with it.
+    if before.len() > 0 {
+        let .Some(at) = s.find(id) else { return before }
+        if s.tasks[at].every > 0 {
+            for i in 0..s.tasks.len() { if s.tasks[i].parent == id {
+                s.tasks[i].done = false
+                s.tasks[i].finished = NO_DAY
+            } }
+        }
+    }
+    before
+}
+
+/// Opens a finished task again, and the task it is a step of.
+pub fn Store.reopen(mut s: Store, id: u64) {
+    let .Some(at) = s.find(id) else { return }
+    let parent = s.tasks[at].parent
+    for i in 0..s.tasks.len() {
+        if !s.tasks[i].done || s.tasks[i].gone { continue }
+        if s.tasks[i].id != id && (parent == 0 || s.tasks[i].id != parent) { continue }
+        s.tasks[i].done = false
+        s.tasks[i].finished = NO_DAY
+        s.tasks[i].edit = s.stamp()
+    }
+}
+
+/// Finished tasks, latest first, at most `most`. Steps finished along with their task are left out.
+pub fn Store.finished(s: Store, most: u64) -> Vec<Task> {
+    let out: Vec<Task> = []
+    for t in s.tasks {
+        if !t.done || t.gone { continue }
+        if t.parent != 0 && s.find(t.parent) is .Some(i) && s.tasks[i].done { continue }
+        out.push(t.clone())
+    }
+    out.sort_by { a, b => b.finished.cmp(a.finished) }
+    while out.len() > most { let _ = out.pop() ?? break }
+    out
+}
+
+/// Every label in use, in alphabetical order.
+pub fn Store.labels(s: Store) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.tasks { if !t.gone { for l in t.labels { if !out.contains(l) { out.push(l.clone()) } } } }
+    out.sort()
+    out
+}
+
+/// Puts back tasks that `complete` or `remove` returned.
+pub fn Store.restore(mut s: Store, before: Vec<Task>) {
+    for old in before { s.put(old) }
+}
+
+/// Deletes a task and its steps, and returns them.
+pub fn Store.remove(mut s: Store, id: u64) -> Vec<Task> {
+    let gone: Vec<Task> = []
+    for i in 0..s.tasks.len() {
+        if s.tasks[i].gone || (s.tasks[i].id != id && s.tasks[i].parent != id) { continue }
+        gone.push(s.tasks[i].clone())
+        s.tasks[i].gone = true
+        s.tasks[i].edit = s.stamp()
+    }
+    gone
+}
+
+/// Deletes a project with its sections and tasks. Inbox stays.
+pub fn Store.remove_project(mut s: Store, id: u64) {
+    if id == INBOX { return }
+    for i in 0..s.tasks.len() {
+        if s.tasks[i].project == id && !s.tasks[i].gone {
+            s.tasks[i].gone = true
+            s.tasks[i].edit = s.stamp()
+        }
+    }
+    for i in 0..s.sections.len() {
+        if s.sections[i].project == id && !s.sections[i].gone {
+            s.sections[i].gone = true
+            s.sections[i].edit = s.stamp()
+        }
+    }
+    for i in 0..s.projects.len() {
+        if s.projects[i].id == id && !s.projects[i].gone {
+            s.projects[i].gone = true
+            s.projects[i].edit = s.stamp()
+        }
+    }
+}
+
+/// Points this device at a server, which then gets everything from the start.
+pub fn Store.pair(mut s: Store, server: str, token: str) {
+    s.server = server.clone()
+    s.token = token.clone()
+    s.seen = 0
+    for i in 0..s.tasks.len() { s.tasks[i].edit = s.stamp() }
+    for i in 0..s.projects.len() { s.projects[i].edit = s.stamp() }
+    for i in 0..s.sections.len() { s.sections[i].edit = s.stamp() }
+}
+
+/// Everything the server does not have yet.
+pub fn Store.unsent(s: Store) -> Changes {
+    let c = Changes { seen: s.seen }
+    for t in s.tasks { if t.edit > 0 { c.tasks.push(t.clone()) } }
+    for p in s.projects { if p.edit > 0 { c.projects.push(p.clone()) } }
+    for x in s.sections { if x.edit > 0 { c.sections.push(x.clone()) } }
+    c
+}
+
+/// Takes in the server's answer to `sent`. A record edited again meanwhile keeps the newer edit,
+/// which goes out next time.
+pub fn Store.merge(mut s: Store, sent: Changes, reply: Changes) {
+    for a in sent.tasks { for i in 0..s.tasks.len() { if s.tasks[i].id == a.id && s.tasks[i].edit == a.edit { s.tasks[i].edit = 0 } } }
+    for a in sent.projects { for i in 0..s.projects.len() { if s.projects[i].id == a.id && s.projects[i].edit == a.edit { s.projects[i].edit = 0 } } }
+    for a in sent.sections { for i in 0..s.sections.len() { if s.sections[i].id == a.id && s.sections[i].edit == a.edit { s.sections[i].edit = 0 } } }
+    for r in reply.tasks {
+        let at = s.tasks.find_index { t => t.id == r.id }
+        if at is .Some(i) { if s.tasks[i].edit == 0 { s.tasks[i] = r.clone() } } else { s.tasks.push(r.clone()) }
+    }
+    for r in reply.projects {
+        let at = s.projects.find_index { t => t.id == r.id }
+        if at is .Some(i) { if s.projects[i].edit == 0 { s.projects[i] = r.clone() } } else { s.projects.push(r.clone()) }
+    }
+    for r in reply.sections {
+        let at = s.sections.find_index { t => t.id == r.id }
+        if at is .Some(i) { if s.sections[i].edit == 0 { s.sections[i] = r.clone() } } else { s.sections.push(r.clone()) }
+    }
+    s.seen = std.num.max(s.seen, reply.seen)
+    // The server knows about these deletions now, so this device can forget them.
+    s.tasks.retain { t => !t.gone || t.edit > 0 }
+    s.projects.retain { t => !t.gone || t.edit > 0 }
+    s.sections.retain { t => !t.gone || t.edit > 0 }
+}
+
+/// Open tasks due from `first` to `last`, by day, then time (untimed last), then priority.
+pub fn Store.due_between(s: Store, first: i64, last: i64) -> Vec<Task> {
+    let out: Vec<Task> = []
+    for t in s.tasks { if !t.done && !t.gone && t.due != NO_DAY && t.due >= first && t.due <= last { out.push(t.clone()) } }
+    out.sort_by { a, b => order_key(a).cmp(order_key(b)) }
+    out
+}
+
+priv fn order_key(t: Task) -> i64 {
+    let minute = if t.minute == NO_TIME { 1440 } else { t.minute }
+    (t.due * 1441 + minute) * 8 + t.priority.to_i64()
+}
+
+pub fn Store.open_in(s: Store, project: u64) -> u64 {
+    let n: u64 = 0
+    for t in s.tasks { if !t.done && !t.gone && t.project == project && t.parent == 0 { n += 1 } }
+    n
+}
+
+/// Open tasks whose title, note, label or project contains `text`.
+pub fn Store.search(s: Store, text: str) -> Vec<Task> {
+    let want = std.text.lower(text.trim())
+    let out: Vec<Task> = []
+    if want.is_empty() { return out }
+    for t in s.tasks {
+        if t.done || t.gone { continue }
+        let hay = "${t.title}\n${t.note}\n${std.text.join(t.labels, "\n")}\n${s.project_name(t.project)}"
+        if std.text.lower(hay).contains(want) { out.push(t.clone()) }
+    }
+    out
+}
+
+pub fn Store.project_name(s: Store, id: u64) -> str {
+    for p in s.projects { if p.id == id { return p.name.clone() } }
+    "Inbox"
+}
+
+priv fn day(y: i32, m: std.time.Month, d: std.time.Day) -> i64 {
+    std.time.days_from_civil(std.time.Date { year: y, month: m, day: d })
+}
+
+test "the first version's file opens into Inbox" {
+    let s = Store.open("{\"next_id\":3,\"tasks\":[{\"id\":1,\"title\":\"Ekmek al\",\"done\":true},{\"id\":2,\"title\":\"b\",\"done\":false}]}")?
+    assert s.tasks.len() == 2
+    assert s.tasks[0].done
+    assert s.tasks[1].project == INBOX
+    assert s.open_in(INBOX) == 1
+    let again = Store.open(s.save())?
+    assert again.tasks[0].title == "Ekmek al"
+}
+
+test "an unreadable file is an error, not an empty list" {
+    let r = try Store.open("{\"next_id\":3,\"tas")
+    assert r.is_err()
+}
+
+test "repeats land after today and keep the end of the month" {
+    let jan31 = day(2027, 1, 31)
+    assert next_due(jan31, 1, MONTHS, jan31) == day(2027, 2, 28)
+    assert next_due(jan31, 1, MONTHS, day(2027, 3, 1)) == day(2027, 3, 31)
+    let fri = day(2026, 12, 25)
+    assert weekday_of(fri) == 4
+    assert next_due(fri, 1, WORKDAYS, fri) == fri + 3
+    assert next_due(fri - 30, 1, WEEKS, fri) == fri + 5
+}
+
+test "completing takes the steps along and undo puts everything back" {
+    let s = Store { next_id: 4, tasks: [
+        Task { id: 1, title: "Trip" }, Task { id: 2, title: "Pack", parent: 1 }, Task { id: 3, title: "Other" },
+    ] }
+    let before = s.complete(1, 100)
+    assert s.tasks[0].done && s.tasks[1].done && !s.tasks[2].done
+    s.restore(before)
+    assert !s.tasks[0].done && !s.tasks[1].done
+    let gone = s.remove(1)
+    assert s.open_in(INBOX) == 1
+    s.restore(gone)
+    assert s.open_in(INBOX) == 2 && !s.tasks[1].gone
+}
+
+test "a repeating task moves on instead of finishing" {
+    let s = Store { next_id: 2, tasks: [Task { id: 1, title: "Water", due: 90, every: 1 }] }
+    let before = s.complete(1, 100)
+    assert !s.tasks[0].done && s.tasks[0].due == 101
+    s.restore(before)
+    assert s.tasks[0].due == 90
+}
+
+test "days sort by time, then priority, and search reads labels and projects" {
+    let s = Store { next_id: 9, projects: [Project { id: 8, name: "Work" }], tasks: [
+        Task { id: 1, title: "late", due: 5 }, Task { id: 2, title: "urgent", due: 5, priority: 1, labels: ["office"] },
+        Task { id: 3, title: "timed", due: 5, minute: 600 }, Task { id: 4, title: "overdue", due: 2, project: 8 },
+    ] }
+    let l = s.due_between(0, 5)
+    assert l[0].id == 4 && l[1].id == 3 && l[2].id == 2 && l[3].id == 1
+    assert s.search("OFFICE").len() == 1
+    assert s.search("work")[0].id == 4
+    s.remove_project(8)
+    assert s.due_between(0, 5).len() == 3 && s.projects[0].gone
+}
+
+test "two old phones never share an id, and links survive renumbering" {
+    let a = Store { next_id: 3, tasks: [Task { id: 1, title: "a" }, Task { id: 2, title: "b", parent: 1 }] }
+    let b = Store { next_id: 2, tasks: [Task { id: 1, title: "c" }] }
+    a.claim(7)
+    b.claim(8)
+    assert a.tasks[0].id != b.tasks[0].id
+    assert a.tasks[1].parent == a.tasks[0].id
+    let id = a.tasks[0].id
+    a.claim(99)
+    assert a.tasks[0].id == id
+    assert a.unsent().tasks.len() == 2
+}
+
+test "an edit made while syncing is not lost" {
+    let s = Store {}
+    s.claim(1)
+    let id = s.fresh_id()
+    s.put(Task { id, title: "first" })
+    let sent = s.unsent()
+    s.put(Task { id, title: "second" })
+    s.merge(sent, Changes { seen: 5, tasks: [Task { id, title: "first", rev: 5 }] })
+    assert s.tasks[0].title == "second"
+    assert s.unsent().tasks.len() == 1
+    let again = s.unsent()
+    s.merge(again, Changes { seen: 6, tasks: [Task { id, title: "second", rev: 6 }] })
+    assert s.unsent().tasks.is_empty() && s.tasks[0].rev == 6
+}
+
+test "a deletion elsewhere removes the task here" {
+    let s = Store { device: 1, tasks: [Task { id: 9, title: "x", rev: 1 }] }
+    s.merge(Changes {}, Changes { seen: 2, tasks: [Task { id: 9, title: "x", rev: 2, gone: true }] })
+    assert s.tasks.is_empty() && s.seen == 2
+}
+
+test "deleting a section keeps its tasks in the project" {
+    let s = Store {}
+    let p = s.project_named("Work")
+    let x = s.section_named(p, "Waiting")
+    assert s.section_named(p, "waiting") == x
+    s.put(Task { id: 50, title: "a", project: p, section: x })
+    s.remove_section(x)
+    assert s.tasks[0].section == 0 && !s.tasks[0].gone && s.tasks[0].project == p
+    assert s.sections[0].gone
+    assert s.section_named(p, "Waiting") != x
+}
+
+test "finished tasks come latest first and can be opened again" {
+    let s = Store {}
+    s.put(Task { id: 1, title: "old", labels: ["b"] })
+    s.put(Task { id: 2, title: "trip", labels: ["a", "b"] })
+    s.put(Task { id: 3, title: "pack", parent: 2 })
+    let _ = s.complete(1, 10)
+    let _ = s.complete(2, 12)
+    let f = s.finished(100)
+    assert f.len() == 2 && f[0].id == 2 && f[0].finished == 12
+    assert s.finished(1).len() == 1
+    s.reopen(3)
+    assert !s.tasks[1].done && !s.tasks[2].done && s.tasks[2].finished == NO_DAY
+    assert s.finished(100).len() == 1
+    assert s.labels().len() == 2 && s.labels()[0] == "a"
+}

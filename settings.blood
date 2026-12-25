@@ -1,0 +1,192 @@
+/// The settings screen. Everything here belongs to this phone and is not synced.
+namespace tood_app
+
+/// How the app looks: like the phone, or always the same.
+pub const LOOK_PHONE: u64 = 0
+pub const LOOK_LIGHT: u64 = 1
+pub const LOOK_DARK: u64 = 2
+
+/// Reminders are off; otherwise the setting is how many minutes before a task they come.
+pub const NEVER: i64 = -1
+
+/// The phone's own look changed, or the app has just started.
+pub fn TooD.phone_look(mut a: TooD, dark: bool) {
+    a.phone_dark = dark
+    a.dress()
+}
+
+pub fn TooD.dress(mut a: TooD) {
+    let dark = match a.store.look { LOOK_LIGHT => false, LOOK_DARK => true, _ => a.phone_dark }
+    a.paint = Paint { dark, accent: a.store.accent }
+}
+
+/// Stops syncing. The tasks stay on this phone and on the server.
+pub fn TooD.disconnect(mut a: TooD) {
+    a.store.server = ""
+    a.store.token = ""
+    a.sending = .None
+    a.outbox = ""
+    a.failed = false
+    a.sync_note = ""
+    a.dirty = true
+}
+
+/// "https://tood.example.dev" is shown as "tood.example.dev".
+priv fn host(server: str) -> str {
+    server.replace("https://", "").replace("http://", "")
+}
+
+/// A named card of settings.
+priv fn part(mut v: ui.View<Msg>, p: Paint, name: str, body: |mut ui.View<Msg>| -> ()) {
+    let title = words(mut v, 14.0, ui.FACE_SEMIBOLD, faint(p))
+    let whole = card(mut v, p)
+    v.col(name, ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", name, title)
+        v.col("card", ui.Box { gap: 12.0, pad: ui.Insets.xy(12.0, 12.0), style: whole }) { mut v => body(mut v) }
+    }
+}
+
+pub fn TooD.settings_page(a: TooD, mut v: ui.View<Msg>) {
+    let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
+    part(mut v, a.paint, "Appearance") { mut v =>
+        v.row("look", ui.Box { gap: 8.0 }) { mut v =>
+            choice(mut v, a.paint, "Like phone", a.store.look == LOOK_PHONE, .SetLook(LOOK_PHONE))
+            choice(mut v, a.paint, "Light", a.store.look == LOOK_LIGHT, .SetLook(LOOK_LIGHT))
+            choice(mut v, a.paint, "Dark", a.store.look == LOOK_DARK, .SetLook(LOOK_DARK))
+        }
+        v.row("accent", ui.Box { gap: 4.0 }) { mut v => for n in 0..ACCENTS { a.swatch(mut v, n) } }
+        if a.can_glass {
+            v.row("menu", ui.Box { gap: 8.0 }) { mut v =>
+                choice(mut v, a.paint, "Glass menu", a.store.solid == 0, .SetSolid(0))
+                choice(mut v, a.paint, "Solid menu", a.store.solid != 0, .SetSolid(1))
+            }
+        }
+    }
+
+    part(mut v, a.paint, "Reminders") { mut v =>
+        v.row("remind", ui.Box { gap: 8.0 }) { mut v =>
+            choice(mut v, a.paint, "Off", a.store.early == NEVER, .SetEarly(NEVER))
+            choice(mut v, a.paint, "On time", a.store.early == 0, .SetEarly(0))
+            choice(mut v, a.paint, "10 min", a.store.early == 10, .SetEarly(10))
+            choice(mut v, a.paint, "1 hour", a.store.early == 60, .SetEarly(60))
+        }
+        v.text("about", match a.store.early {
+            NEVER => "No notifications."
+            0 => "For tasks with a time. If none appear, allow notifications for TooD in the phone's settings."
+            _ => "That long before a task with a time. If none appear, allow notifications for TooD in the phone's settings."
+        }, small)
+    }
+
+    part(mut v, a.paint, "Sync") { mut v =>
+        if a.store.server.is_empty() {
+            v.text("about", "Your tasks are only on this phone.", small)
+            choice(mut v, a.paint, "Connect a server", a.pairing, .Pair)
+        } else {
+            let address = words(mut v, 17.0, ui.FACE_REGULAR, ink(a.paint))
+            v.col("server", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("address", host(a.store.server), address)
+                if !a.sync_note.is_empty() {
+                    let note = words(mut v, 14.0, ui.FACE_REGULAR, if a.failed { ochre(a.paint) } else { faint(a.paint) })
+                    v.text("note", a.sync_note, note)
+                }
+            }
+            v.row("sync", ui.Box { gap: 8.0 }) { mut v =>
+                choice(mut v, a.paint, "Sync now", false, .SyncNow)
+                choice(mut v, a.paint, "Change server", a.pairing, .Pair)
+            }
+            let danger = v.style(ui.Style {
+                bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(plum(a.paint)), radius: 9.0
+                font: ui.Font.aligned(15.0, ui.FACE_REGULAR, .Center), pad: middle(44.0, 15.0)
+            })
+            let ask = if a.sure { "Tap again to disconnect. Your tasks stay here." } else { "Disconnect" }
+            v.button_box("disconnect", ask, .Fill, .Fixed(44.0), danger, .Disconnect)
+        }
+    }
+
+    let open: u64 = 0
+    let done: u64 = 0
+    for t in a.store.tasks { if !t.gone { if t.done { done += 1 } else { open += 1 } } }
+    let end = v.style(ui.Style { color: .Some(faint(a.paint)), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
+    v.text_box("count", "$open open, $done completed", .Fill, .Hug, end)
+}
+
+/// An accent to choose: its color, and its name for those who cannot tell the colors apart.
+priv fn TooD.swatch(a: TooD, mut v: ui.View<Msg>, n: u64) {
+    let on = a.store.accent == n
+    let own = accent(Paint { dark: a.paint.dark, accent: n })
+    let press = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)), radius: 9.0 })
+    let ring = v.style(ui.Style { bg: .Some(sheet(a.paint)), border: .Some(if on { own } else { sheet(a.paint) }), border_w: 2.0, radius: 12.0 })
+    let fill = v.style(ui.Style { bg: .Some(own), radius: 8.0 })
+    let name = v.style(ui.Style {
+        color: .Some(if on { ink(a.paint) } else { faint(a.paint) })
+        font: ui.Font.aligned(13.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+    })
+    v.col_ix(n, ui.Box { gap: 4.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0), style: press }) { mut v =>
+        v.on_click(.SetAccent(n))
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.col("ring", ui.Box { w: .Fixed(40.0), h: .Fixed(40.0), pad: ui.Insets.xy(5.0, 5.0), style: ring }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: fill })
+        }
+        v.text_box("name", accent_name(n), .Fill, .Hug, name)
+    }
+}
+
+test "the chosen look wins over the phone's, and is saved" {
+    let p = Phone.open([], 20812, 5)
+    p.app.phone_look(true)
+    assert p.app.paint.dark
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenSettings)
+    assert p.app.heading() == "Settings"
+    ui.dispatch(mut p.surface.window, mut p.app, .SetLook(LOOK_LIGHT))
+    assert !p.app.paint.dark && p.app.dirty
+    p.app.phone_look(true)
+    assert !p.app.paint.dark
+    let again = TooD.open(p.app.store.save(), 20812, 5)
+    again.phone_look(true)
+    assert !again.paint.dark
+    ui.dispatch(mut p.surface.window, mut p.app, .SetLook(LOOK_PHONE))
+    assert p.app.paint.dark
+    ui.dispatch(mut p.surface.window, mut p.app, .Back)
+    assert p.app.heading() == "Today"
+}
+
+test "reminders can come earlier, even the day before, or not at all" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Night bus tomorrow 00:30")
+    assert p.app.reminders().contains("\"day\":20813,\"minute\":30")
+    ui.dispatch(mut p.surface.window, mut p.app, .SetEarly(60))
+    assert p.app.reminders().contains("\"day\":20812,\"minute\":1410")
+    ui.dispatch(mut p.surface.window, mut p.app, .SetEarly(NEVER))
+    assert p.app.reminders() == "[]"
+}
+
+test "disconnecting takes two taps and keeps the tasks" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Call mum")
+    assert p.app.pair("https://tood.example.dev 0123456789abcdef0123456789abcdef")
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenSettings)
+    ui.dispatch(mut p.surface.window, mut p.app, .Disconnect)
+    assert !p.app.store.server.is_empty()
+    ui.dispatch(mut p.surface.window, mut p.app, .Disconnect)
+    assert p.app.store.server.is_empty() && p.app.store.token.is_empty() && p.app.store.tasks.len() == 1
+    p.app.ask(1000)
+    assert p.app.take_outbox().is_empty()
+}
+
+test "back from the address field returns to the settings" {
+    let p = Phone.open([], 20812, 5)
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenSettings)
+    ui.dispatch(mut p.surface.window, mut p.app, .Pair)
+    ui.dispatch(mut p.surface.window, mut p.app, .Back)
+    assert p.app.settings && !p.app.pairing
+}
+
+test "the accent is saved, and an unknown one falls back to petrol" {
+    let p = Phone.open([], 20812, 5)
+    ui.dispatch(mut p.surface.window, mut p.app, .SetAccent(3))
+    let again = TooD.open(p.app.store.save(), 20812, 5)
+    again.phone_look(true)
+    assert again.paint.accent == 3 && again.paint.dark
+    assert accent_rgb(Paint { accent: 99 }) == accent_rgb(Paint {})
+    for n in 1..ACCENTS { assert accent_rgb(Paint { accent: n }) != accent_rgb(Paint {}) }
+}

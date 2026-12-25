@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "tood",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-03",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "RECORDS", "class_name": "Records" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Records"] }],
+  "secrets": { "required": ["TOOD_TOKEN"] },
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}

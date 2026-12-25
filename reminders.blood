@@ -1,0 +1,85 @@
+/// Which tasks the phone should announce. The native side sets the alarms again whenever this
+/// text changes, so finishing, moving or deleting a task also moves or removes its alarm.
+namespace tood_app
+
+/// A tapped reminder; the event's text is the task's id.
+pub const OPEN_TASK: u32 = 7003
+
+/// The phone switched between light and dark; the text is "1" for dark.
+pub const LOOK: u32 = 7004
+/// Android's Back button, sent only while `TooD.inside` holds.
+pub const GO_BACK: u32 = 7005
+/// The phone has Liquid Glass; it then draws the menu and the add button itself (ios/main.m).
+pub const GLASS: u32 = 7006
+/// The phone's own menu was tapped: event value `a` is the tab's number.
+pub const TAB: u32 = 7007
+pub const ADD: u32 = 7008
+pub const TOP: u32 = 7009
+pub const PULL: u32 = 7010
+
+/// iOS keeps at most 64 waiting notifications per app.
+const MOST: u64 = 60
+
+@derive(std.Json)
+pub struct Reminder {
+    id: u64
+    title: str
+    about: str
+    /// Local day number and minute after midnight.
+    day: i64
+    minute: i64
+}
+
+/// The next timed tasks as JSON, soonest first.
+pub fn TooD.reminders(a: TooD) -> str {
+    let out: Vec<Reminder> = []
+    let early = a.store.early
+    if early == NEVER { return "[]" }
+    for t in a.store.due_between(a.today, a.today + 365) {
+        if t.minute == tood.NO_TIME || out.len() == MOST { continue }
+        out.push(Reminder {
+            id: t.id, title: t.title.clone(), about: "${clock_words(t.minute)} · ${a.store.project_name(t.project)}"
+            // An hour before 00:30 is on the day before.
+            day: if t.minute < early { t.due - 1 } else { t.due }
+            minute: if t.minute < early { t.minute - early + 1440 } else { t.minute - early }
+        })
+    }
+    std.json.encode(out)
+}
+
+/// Opens the task a reminder was about. It may be gone by now; then nothing happens.
+pub fn TooD.open_reminder(mut a: TooD, text: str) {
+    let id = std.num.parse_u64(text.trim()) catch { _ => return }
+    let .Some(i) = a.store.find(id) else { return }
+    if a.store.tasks[i].gone || a.store.tasks[i].done { return }
+    a.task = id
+    a.edit = .Step
+    a.draft = ""
+    a.close_popup()
+    a.finished = false
+    a.settings = false
+    a.panel = .Shut
+}
+
+test "only open, timed tasks from today on are announced, soonest first" {
+    let a = TooD { store: tood.Store {}, today: 100 }
+    a.store.put(tood.Task { id: 1, title: "later", due: 101, minute: 540 })
+    a.store.put(tood.Task { id: 2, title: "soon", due: 100, minute: 900 })
+    a.store.put(tood.Task { id: 3, title: "no time", due: 100 })
+    a.store.put(tood.Task { id: 4, title: "past", due: 99, minute: 600 })
+    let r = std.json.decode<Vec<Reminder>>(a.reminders())?
+    assert r.len() == 2 && r[0].id == 2 && r[1].id == 1
+    assert r[0].about == "15:00 · Inbox"
+    let _ = a.store.complete(2, 100)
+    assert std.json.decode<Vec<Reminder>>(a.reminders())?.len() == 1
+    a.open_reminder("2")
+    assert a.task == 0
+    a.open_reminder("1")
+    assert a.task == 1
+}
+
+test "at most 60 are set, so iOS drops none" {
+    let a = TooD { store: tood.Store {}, today: 1 }
+    for i in 1..100u64 { a.store.put(tood.Task { id: i, title: "t", due: 5, minute: i.to_i64() }) }
+    assert std.json.decode<Vec<Reminder>>(a.reminders())?.len() == 60
+}

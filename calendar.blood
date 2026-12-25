@@ -1,0 +1,191 @@
+/// Going to other days: the week strip of Upcoming, and a month to pick a day from.
+namespace tood_app
+
+/// The first day Upcoming lists.
+pub fn TooD.start(a: TooD) -> i64 { std.num.max(a.from, a.today) }
+
+pub fn month_first(day: i64) -> i64 { day - std.time.civil_from_days(day).day.to_i64() + 1 }
+
+priv fn month_later(first: i64, n: i64) -> i64 {
+    std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(first), n))
+}
+
+/// Upcoming starts at `day`, scrolled to its top.
+pub fn TooD.go_to(mut a: TooD, day: i64) {
+    a.from = std.num.max(day, a.today)
+    a.strip = a.from
+    a.jump = a.from
+    a.month = tood.NO_DAY
+}
+
+/// An arrow: a month while the month is open, else a week.
+pub fn TooD.step(mut a: TooD, n: i64) {
+    if a.month != tood.NO_DAY {
+        a.month = std.num.max(month_later(a.month, n), month_first(a.today))
+    } else { a.go_to(std.num.max(a.strip, a.start()) + 7 * n) }
+}
+
+pub fn TooD.toggle_month(mut a: TooD) {
+    a.month = if a.month == tood.NO_DAY { month_first(std.num.max(a.strip, a.start())) } else { tood.NO_DAY }
+}
+
+/// Keeps the strip on the week that the list is scrolled to.
+pub fn TooD.follow_scroll<M>(mut a: TooD, mut w: ui.Scene<M>) {
+    if !(a.tab is .Upcoming) || a.task != 0 || a.settings || a.jump != tood.NO_DAY { return }
+    let .Some(list) = w.rect_of(list_id()) else { return }
+    let day = a.start()
+    loop {
+        let .Some(r) = w.rect_of(list_id().child("day $day")) else { return }
+        if r.y + r.h > list.y + 1.0 { break }
+        day += 1
+    }
+    let week = a.start() + (day - a.start()) / 7 * 7
+    if week != std.num.max(a.strip, a.start()) {
+        a.strip = week
+        w.invalidate()
+    }
+}
+
+/// The card over Upcoming: a week, or a month to go far ahead.
+pub fn TooD.week(a: TooD, mut v: ui.View<Msg>) {
+    let whole = card(mut v, a.paint)
+    let first = std.num.max(a.strip, a.start())
+    v.col("week", ui.Box { pad: ui.Insets.xy(4.0, 4.0), style: whole }) { mut v =>
+        a.month_head(mut v, if a.month == tood.NO_DAY { first } else { a.month }, true)
+        if a.month != tood.NO_DAY {
+            a.month_days(mut v, a.month, tood.NO_DAY, false)
+        } else {
+            v.row("days", ui.Box { gap: 2.0 }) { mut v =>
+                for i in 0..7u64 {
+                    let day = first + i.to_i64()
+                    a.day_cell(mut v, i, day, a.store.due_between(day, day).len(), true, false, .PickDay(day))
+                }
+            }
+        }
+    }
+}
+
+/// The month's name between its arrows. In Upcoming the name opens and closes the month.
+priv fn TooD.month_head(a: TooD, mut v: ui.View<Msg>, day: i64, strip: bool) {
+    let d = std.time.civil_from_days(day)
+    let ground = sheet(a.paint)
+    let press = v.style(ui.Style { bg: .Some(ground), pressed_bg: .Some(line(a.paint)), radius: 10.0 })
+    let name = words(mut v, 16.0, ui.FACE_SEMIBOLD, ink(a.paint))
+    let today = v.style(ui.Style {
+        bg: .Some(ground), pressed_bg: .Some(line(a.paint)), color: .Some(accent(a.paint)), radius: 10.0
+        font: ui.Font.aligned(15.0, ui.FACE_SEMIBOLD, .Center), pad: middle(44.0, 15.0)
+    })
+    v.row("head", ui.Box { h: .Fixed(44.0), align: .Center }) { mut v =>
+        v.row("month", ui.Box { h: .Fixed(44.0), align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0 }, style: press }) { mut v =>
+            if strip {
+                v.on_click(.ToggleMonth)
+                v.describe(if a.month == tood.NO_DAY { 0 } else { ui.EXPANDED }, "")
+            }
+            v.text_box("name", "${civil(d, "%B")} ${civil(d, "%Y")}", .Hug, .Hug, name)
+            if strip { icon(mut v, "fold", if a.month == tood.NO_DAY { .Down } else { .Close }, 18.0, faint(a.paint)) }
+        }
+        if strip && a.start() > a.today { v.button_box("today", "Today", .Fixed(64.0), .Fixed(44.0), today, .GoToday) }
+        icon_button_on(mut v, a.paint, ground, "earlier", "Earlier", .Back, .Step(-1))
+        icon_button_on(mut v, a.paint, ground, "later", "Later", .Open, .Step(1))
+    }
+}
+
+/// The days of a month, weeks starting on Monday. Past days cannot be picked.
+priv fn TooD.month_days(a: TooD, mut v: ui.View<Msg>, first: i64, picked: i64, due: bool) {
+    // Day 0 of the count was a Thursday.
+    let lead = (first + 3) % 7
+    let len = month_later(first, 1) - first
+    let counts: Vec<u64> = Vec.filled<u64>(len.to_u64(), 0)
+    for t in a.store.tasks {
+        if !t.done && !t.gone && t.due >= first && t.due < first + len { counts[(t.due - first).to_u64()] += 1 }
+    }
+    let day = first - lead
+    let name = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(faint(a.paint)) })
+    v.row("names", ui.Box { gap: 2.0, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+        for i in 0..7u64 { v.text_box("name $i", civil(std.time.civil_from_days(day + i.to_i64()), "%a"), .Fill, .Hug, name) }
+    }
+    let week: u64 = 0
+    while day < first + len {
+        v.row_ix(week, ui.Box { gap: 2.0 }) { mut v =>
+            for i in 0..7u64 {
+                if day < first || day >= first + len { v.spacer("none $i", .Fill, .Fixed(1.0)) } else {
+                    let n = counts[(day - first).to_u64()]
+                    a.day_cell(mut v, i, day, n, false, day == picked, if due { .Due(day) } else { .PickFar(day) })
+                }
+                day += 1
+            }
+        }
+        week += 1
+    }
+}
+
+/// The month in the task page, to pick its day.
+pub fn TooD.month_to_pick(a: TooD, mut v: ui.View<Msg>, picked: i64) {
+    v.col("month", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        let first = if a.month == tood.NO_DAY { month_first(std.num.max(picked, a.today)) } else { a.month }
+        a.month_head(mut v, first, false)
+        a.month_days(mut v, first, picked, true)
+    }
+}
+
+/// One day: its weekday if `named`, its number, and a stroke for each task, up to three.
+priv fn TooD.day_cell(a: TooD, mut v: ui.View<Msg>, i: u64, day: i64, n: u64, named: bool, on: bool, move msg: Msg) {
+    let d = std.time.civil_from_days(day)
+    let past = day < a.today
+    let ground = if on { accent(a.paint) } else { sheet(a.paint) }
+    let cell = v.style(ui.Style { bg: .Some(ground), pressed_bg: .Some(if past { ground } else { line(a.paint) }), radius: 10.0 })
+    let name = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center), color: .Some(if on { sheet(a.paint) } else { faint(a.paint) }) })
+    let c = if on { sheet(a.paint) } else if past { faint(a.paint) } else if day == a.today { accent(a.paint) } else { ink(a.paint) }
+    let number = v.style(ui.Style { font: ui.Font.aligned(18.0, if past { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD }, .Center), color: .Some(c) })
+    let mark = v.style(ui.Style { bg: .Some(if n == 0 { ground } else if on { sheet(a.paint) } else { accent(a.paint) }), radius: 2.0 })
+    v.col_ix(i, ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.xy(0.0, 7.0), style: cell }) { mut v =>
+        if !past { v.on_click(move msg) }
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { 0 }, if n == 1 { "1 task" } else { "$n tasks" })
+        if named { v.text_box("name", civil(d, "%a"), .Fill, .Hug, name) }
+        v.text_box("number", "${d.day.to_u64()}", .Fill, .Hug, number)
+        v.rect("mark", ui.Box { w: .Fixed(6.0 * std.num.clamp(n, 1, 3).to_f32()), h: .Fixed(4.0), style: mark })
+    }
+}
+
+test "Upcoming goes ahead by weeks and months, and never before today" {
+    let p = Phone.open([], 20812, 5)
+    ui.dispatch(mut p.surface.window, mut p.app, .Show(.Upcoming))
+    ui.dispatch(mut p.surface.window, mut p.app, .Step(1))
+    assert p.app.start() == 20819
+    ui.dispatch(mut p.surface.window, mut p.app, .Step(-1))
+    ui.dispatch(mut p.surface.window, mut p.app, .Step(-1))
+    assert p.app.start() == 20812
+    // 25 December 2026; two months on is February.
+    ui.dispatch(mut p.surface.window, mut p.app, .ToggleMonth)
+    assert p.app.month == 20812 - 24
+    ui.dispatch(mut p.surface.window, mut p.app, .Step(-1))
+    assert p.app.month == 20812 - 24
+    ui.dispatch(mut p.surface.window, mut p.app, .Step(1))
+    ui.dispatch(mut p.surface.window, mut p.app, .Step(1))
+    assert p.app.month == 20812 + 7 + 31
+    ui.dispatch(mut p.surface.window, mut p.app, .PickFar(20900))
+    assert p.app.start() == 20900 && p.app.month == tood.NO_DAY
+    ui.dispatch(mut p.surface.window, mut p.app, .GoToday)
+    assert p.app.start() == 20812
+}
+
+test "the time of a task changes without its day, by tapping and by typing" {
+    let p = Phone.open([], 20812, 5)
+    type_line(mut p.surface.window, mut p.app, "Dentist monday 9:30")
+    let id = p.app.store.tasks[0].id
+    let day = p.app.store.tasks[0].due
+    assert day == 20815
+    ui.dispatch(mut p.surface.window, mut p.app, .OpenTask(id))
+    ui.dispatch(mut p.surface.window, mut p.app, .Nudge(60))
+    ui.dispatch(mut p.surface.window, mut p.app, .Nudge(-5))
+    assert p.app.store.tasks[0].minute == 625 && p.app.store.tasks[0].due == day
+    ui.dispatch(mut p.surface.window, mut p.app, .Edit(.When))
+    type_line(mut p.surface.window, mut p.app, "3pm")
+    assert p.app.store.tasks[0].minute == 900 && p.app.store.tasks[0].due == day
+    // A new day keeps the time.
+    ui.dispatch(mut p.surface.window, mut p.app, .Edit(.When))
+    type_line(mut p.surface.window, mut p.app, "tomorrow")
+    assert p.app.store.tasks[0].minute == 900 && p.app.store.tasks[0].due == 20813
+    ui.dispatch(mut p.surface.window, mut p.app, .SetMinute(tood.NO_TIME))
+    assert p.app.store.tasks[0].minute == tood.NO_TIME && p.app.store.tasks[0].due == 20813
+}

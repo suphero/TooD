@@ -1,0 +1,157 @@
+/// When to sync and what to do with the answer. The phone's own code only carries the bytes:
+/// it asks every few seconds, sends what `outbox` holds, and hands back the answer.
+namespace tood_app
+
+/// Codes of the two events the native side sends; far from UIKit's and Android's own.
+pub const SYNC_ASK: u32 = 7001
+pub const SYNC_REPLY: u32 = 7002
+
+const EVERY_S: u64 = 15
+const GIVE_UP_S: u64 = 40
+
+/// One request for the native side to make.
+@derive(std.Json)
+pub struct Outbox {
+    url: str
+    token: str
+    body: str
+}
+
+/// Reads "http://192.168.1.5:8790 TOKEN" and starts over with that server.
+pub fn TooD.pair(mut a: TooD, text: str) -> bool {
+    let parts: Vec<str> = []
+    for w in text.split(" ") { if !w.is_empty() { parts.push(w.clone()) } }
+    if parts.len() != 2 || parts[1].len() < 32 { return false }
+    if !parts[0].starts_with("http://") && !parts[0].starts_with("https://") { return false }
+    a.store.pair(parts[0], parts[1])
+    a.sending = .None
+    a.asked_at = 0
+    a.sync_note = "Connecting"
+    a.dirty = true
+    true
+}
+
+/// The list was pulled down: 1 when it is far enough to sync on release, 0 when it no longer is, 2 on release.
+pub fn TooD.pull(mut a: TooD, stage: u64) {
+    if stage < 2 {
+        if a.pulled < 2 { a.pulled = stage }
+        return
+    }
+    if a.store.server.is_empty() || a.broken {
+        a.pulled = 4
+        return
+    }
+    a.pulled = 2
+    if a.sending is .None { a.asked_at = 0 }
+}
+
+pub fn TooD.pull_words(a: TooD) -> str {
+    if a.pulled == 2 { return "Syncing…" }
+    if a.store.server.is_empty() { return "To sync, connect a server in Settings" }
+    if a.pulled == 1 { "Release to sync" } else { a.sync_note.clone() }
+}
+
+/// Forgets a request whose answer cannot come any more, so that the next `ask` prepares one at once.
+pub fn TooD.hurry(mut a: TooD) {
+    a.sending = .None
+    a.outbox = ""
+    a.asked_at = 0
+}
+
+/// Prepares a request if there is something to send or it is time to look for news.
+pub fn TooD.ask(mut a: TooD, now_s: u64) {
+    // The result of a pull stays for two of the native side's rounds.
+    if a.pulled > 2 { a.pulled = if a.pulled == 4 { 3 } else { 0 } }
+    if a.store.server.is_empty() || a.broken { return }
+    let waited = now_s.saturating_sub(a.asked_at)
+    if a.sending is .Some(_) && waited < GIVE_UP_S { return }
+    let c = a.store.unsent()
+    let news = c.tasks.len() + c.projects.len() + c.sections.len() > 0
+    if a.asked_at != 0 && waited < (if news && !a.failed { 2 } else { EVERY_S }) { return }
+    a.outbox = std.json.encode(Outbox {
+        url: "${a.store.server}/v1/sync", token: a.store.token.clone(), body: std.json.encode(c)
+    })
+    a.sending = .Some(c)
+    a.asked_at = now_s
+}
+
+/// `reply` is the three-digit HTTP status and the body, "000" if the server was not reached.
+pub fn TooD.answer(mut a: TooD, reply: str) {
+    let .Some(sent) = std.mem.take(mut a.sending) else { return }
+    a.failed = true
+    if a.pulled == 2 { a.pulled = 4 }
+    if reply.starts_with("401") {
+        a.sync_note = "The server refused the token"
+        return
+    }
+    if !reply.starts_with("200") {
+        a.sync_note = "Server not reached; changes are kept here"
+        return
+    }
+    let got = std.json.decode<tood.Changes>(reply[3..reply.len()]) catch { std.json.Bad { .. } => {
+        a.sync_note = "The server's answer could not be read"
+        return
+    } }
+    let quiet = sent.tasks.is_empty() && sent.projects.is_empty() && sent.sections.is_empty() && got.seen == a.store.seen
+    a.store.merge(sent, got)
+    a.failed = false
+    a.sync_note = "Up to date"
+    if !quiet { a.dirty = true }
+}
+
+/// Takes the prepared request, if any.
+pub fn TooD.take_outbox(mut a: TooD) -> str { std.mem.replace(mut a.outbox, "") }
+
+const TOKEN: str = "0123456789abcdef0123456789abcdef"
+
+test "pairing sends everything, then only news, and survives an unreachable server" {
+    let a = TooD { store: tood.Store {}, today: 1 }
+    a.store.claim(3)
+    a.store.put(tood.Task { id: a.store.fresh_id(), title: "x" })
+    a.ask(100)
+    assert a.take_outbox().is_empty()
+    assert !a.pair("192.168.1.5 short")
+    assert a.pair("http://127.0.0.1:8790 $TOKEN")
+    a.ask(100)
+    let out = std.json.decode<Outbox>(a.take_outbox())?
+    assert out.url == "http://127.0.0.1:8790/v1/sync"
+    assert std.json.decode<tood.Changes>(out.body)?.tasks.len() == 1
+    a.answer("000")
+    assert a.store.unsent().tasks.len() == 1
+    a.ask(105)
+    assert a.take_outbox().is_empty()
+    a.ask(116)
+    assert !a.take_outbox().is_empty()
+    a.answer("200{\"seen\":4,\"tasks\":[],\"projects\":[],\"sections\":[]}")
+    assert a.store.unsent().tasks.is_empty() && a.store.seen == 4 && a.sync_note == "Up to date"
+    a.dirty = false
+    a.ask(140)
+    assert !a.take_outbox().is_empty()
+    a.answer("200{\"seen\":4}")
+    assert !a.dirty
+}
+
+test "pulling the list down syncs at once and then says how it went" {
+    let a = TooD.open("", 20812, 5)
+    a.pull(1)
+    a.pull(2)
+    assert a.pulled == 4 && a.pull_words().contains("Settings")
+    assert a.pair("https://tood.example.dev $TOKEN")
+    a.ask(100)
+    let _ = a.take_outbox()
+    a.answer("000")
+    a.ask(103)
+    assert a.take_outbox().is_empty()
+    a.pull(1)
+    assert a.pull_words() == "Release to sync"
+    a.pull(0)
+    assert a.pulled == 0
+    a.pull(2)
+    a.ask(104)
+    assert !a.take_outbox().is_empty() && a.pull_words() == "Syncing…"
+    a.answer("000")
+    assert a.pull_words().starts_with("Server not reached")
+    a.ask(106)
+    a.ask(108)
+    assert a.pulled == 0
+}

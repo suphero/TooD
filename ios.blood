@@ -1,0 +1,276 @@
+/// The C entry points `BloodViewController` calls. UIKit owns the loop and holds the app as a handle.
+namespace tood_app
+
+pub struct Phone {
+    app: TooD
+    surface: ui.ios.Surface<Msg>
+}
+
+pub fn Phone.open(snapshot: [u8], today: i64, random: u64) -> Phone {
+    Phone { app: TooD.open(std.text.from_utf8_lossy(snapshot), today, random), surface: ui.ios.Surface.new<Msg>(256, .Light) }
+}
+
+/// Routes one UIKit event and draws. UIKit sends the whole field text on every edit.
+pub fn Phone.event(mut p: Phone, handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> u32
+    needs { ui.WindowHost } {
+    p.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
+    if ev.kind == SYNC_ASK {
+        let before = p.app.pulled
+        p.app.ask(ev.t_ns / 1_000_000_000)
+        if p.app.pulled != before { p.surface.window.invalidate() }
+    } else if ev.kind == PULL {
+        p.app.pull(std.num.max(ev.a, 0).to_u64())
+        p.surface.window.invalidate()
+    } else if ev.kind == TOP {
+        ui.dispatch(mut p.surface.window, mut p.app, .ToTop)
+    } else if ev.kind == SYNC_REPLY {
+        p.app.answer(std.text.from_utf8_lossy(text))
+        p.surface.window.invalidate()
+    } else if ev.kind == OPEN_TASK {
+        p.app.open_reminder(std.text.from_utf8_lossy(text))
+        p.surface.window.invalidate()
+    } else if ev.kind == GLASS {
+        p.app.can_glass = true
+        p.surface.window.invalidate()
+    } else if ev.kind == TAB {
+        ui.dispatch(mut p.surface.window, mut p.app, .Show(tab_at(std.num.max(ev.a, 0).to_u64())))
+    } else if ev.kind == ADD {
+        ui.dispatch(mut p.surface.window, mut p.app, .Add)
+    } else if ev.kind == LOOK {
+        p.app.phone_look(std.text.from_utf8_lossy(text) == "1")
+        p.surface.window.invalidate()
+    } else if ev.kind == ui.engine.EV_COMMIT || ev.kind == ui.engine.EV_PREEDIT {
+        ui.dispatch(mut p.surface.window, mut p.app, .Draft(std.text.from_utf8_lossy(text)))
+    } else {
+        ui.ios.route(mut p.surface.window, mut p.app, ev)
+    }
+    if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_SCROLL { p.app.rising = false }
+    if ev.kind == ui.engine.EV_TICK { let _ = p.app.rise(mut p.surface.window, ev.t_ns, reduce_motion) }
+    p.app.follow_jump(mut p.surface.window)
+    p.app.follow_scroll(mut p.surface.window)
+    if p.app.fit(p.surface.window.scroll_of(list_id()), p.surface.window.vp().h) { p.surface.window.invalidate() }
+    p.surface.frame(p.app, handle)
+    let budget: u32 = if p.surface.window.focused() == p.app.field() { MAX_TEXT } else { 0 }
+    // 1 asks for the next frame.
+    p.surface.requests(budget, p.app.dirty && !p.app.broken) | (if p.app.rising { 1 } else { 0 })
+}
+
+@export("blood_ios_open")
+pub fn ios_open(snapshot: [u8]) -> u64 {
+    provide { std.sys.Clock.Live } { std.hot.box_new(Phone.open(snapshot, local_day(), std.time.wall_ns().to_u64())) }
+}
+
+@export("blood_ios_close")
+pub fn ios_close(handle: u64) -> bool { std.hot.try_box_drop<Phone>(handle) }
+
+@export("blood_ios_event")
+pub fn ios_event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, t_ns: u64, reduce_motion: bool, text: [u8],
+) -> u32 {
+    provide { ui.WindowHost, std.sys.Clock.Live } {
+        let today = local_day()
+        std.hot.with_box_mut<Phone, u32>(handle) { mut p =>
+            // The day can change while the app is open.
+            if p.app.today != today {
+                p.app.today = today
+                p.surface.window.invalidate()
+            }
+            p.event(handle, ui.engine.HostEvent { kind, mods, a, b, t_ns }, reduce_motion, text)
+        }
+    }
+}
+
+/// Copies the saved tasks into `out` and returns their size; a larger size means "call again".
+@export("blood_ios_snapshot")
+pub fn ios_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    std.hot.with_box_mut<Phone, u64>(handle) { mut p =>
+        let json = p.app.store.save()
+        let n = json.len()
+        if n <= out.len() {
+            for i in 0..n { out[i] = json.byte(i) }
+            p.app.dirty = false
+        }
+        n
+    }
+}
+
+/// The look chosen in the settings (settings.blood), for the status bar and the keyboard.
+@export("tood_ios_look")
+pub fn ios_look(handle: u64) -> u32 { std.hot.with_box<Phone, u32>(handle) { p => p.app.store.look.to_u32() } }
+
+/// The list under a point: how far it is scrolled, how far it can be, and its height, in 1/64 points.
+/// iOS moves it with its own scrolling (ios/main.m).
+@export("tood_ios_scroll")
+pub fn ios_scroll(handle: u64, x: i32, y: i32, mut out: [i32]) -> bool {
+    if out.len() < 3 { return false }
+    let found = std.hot.with_box<Phone, Option<(f32, f32, f32)>>(handle) { p =>
+        match p.surface.window.scroll_range(x.to_f32() / 64.0, y.to_f32() / 64.0) {
+            .Some(r) => .Some((p.surface.window.scroll_of(ui.Id { bits: r.key }), r.most, r.height))
+            .None => .None
+        }
+    }
+    let .Some(at) = found else { return false }
+    out[0] = (at.0 * 64.0).to_i32()
+    out[1] = (at.1 * 64.0).to_i32()
+    out[2] = (at.2 * 64.0).to_i32()
+    true
+}
+
+/// What the glass menu shows; see `TooD.chrome`.
+@export("tood_ios_chrome")
+pub fn ios_chrome(handle: u64) -> u32 { std.hot.with_box<Phone, u32>(handle) { p => p.app.chrome() } }
+
+/// The request to make after a SYNC_ASK, or nothing. A result larger than `out` is lost and asked again.
+@export("tood_ios_outbox")
+pub fn ios_outbox(handle: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.with_box_mut<Phone, str>(handle) { mut p => p.app.take_outbox() }
+    let n = text.len()
+    if n <= out.len() { for i in 0..n { out[i] = text.byte(i) } }
+    n
+}
+
+/// A sync without the screen, which iOS does not let an app draw on in the background. With no `reply` it
+/// prepares a request, else it takes in the answer. True if there is something to save.
+@export("tood_ios_sync")
+pub fn ios_sync(handle: u64, t_ns: u64, reply: [u8]) -> bool {
+    std.hot.with_box_mut<Phone, bool>(handle) { mut p =>
+        if reply.is_empty() {
+            p.app.hurry()
+            p.app.ask(t_ns / 1_000_000_000)
+        } else { p.app.answer(std.text.from_utf8_lossy(reply)) }
+        p.surface.window.invalidate()
+        p.app.dirty && !p.app.broken
+    }
+}
+
+/// The reminders to set, as JSON. A result larger than `out` means "call again".
+@export("tood_ios_reminders")
+pub fn ios_reminders(handle: u64, mut out: [u8]) -> u64 {
+    let text = std.hot.with_box<Phone, str>(handle) { p => p.app.reminders() }
+    let n = text.len()
+    if n <= out.len() { for i in 0..n { out[i] = text.byte(i) } }
+    n
+}
+
+priv fn send(mut p: Phone, kind: u32, x: f32, y: f32, t_ns: u64, text: str) -> u32 needs { ui.WindowHost } {
+    let ev = ui.engine.HostEvent { kind, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }
+    p.event(0, ev, true, std.bytes.of_str(text))
+}
+
+priv fn tap(mut p: Phone, id: ui.Id, t_ns: u64) -> u32 needs { ui.WindowHost } {
+    let r = p.surface.window.rect_of(id) ?? ui.Rect.zero()
+    let _ = send(mut p, ui.engine.EV_DOWN, r.x + r.w / 2.0, r.y + r.h / 2.0, t_ns, "")
+    send(mut p, ui.engine.EV_UP, r.x + r.w / 2.0, r.y + r.h / 2.0, t_ns + 1_000_000, "")
+}
+
+priv fn page_id() -> ui.Id { ui.key("screen").child("page") }
+priv fn panel_id() -> ui.Id { ui.key("screen").child("popup").child("low").child("panel") }
+
+test "the floating button opens the keyboard; adding, opening and finishing work by touch" {
+    provide { ui.WindowHost } {
+        let p = Phone.open([], 20812, 5)
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, 10_000_000, "")
+        let _ = tap(mut p, page_id().child("body").child("corner").child("add").child("press"), 20_000_000)
+        assert p.app.popup
+        assert send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 25_000_000, "") & ui.ios.REQ_WANTS_KEYBOARD != 0
+        let _ = send(mut p, ui.engine.EV_COMMIT, 0.0, 0.0, 30_000_000, "Ekmek al p1 #Ev")
+        let asked = tap(mut p, panel_id().child("entry").child("go"), 40_000_000)
+        assert p.app.draft.is_empty() && p.app.store.tasks.len() == 1
+        assert asked & ui.ios.REQ_SNAPSHOT != 0
+        assert asked & ui.ios.REQ_WANTS_KEYBOARD != 0
+        let _ = tap(mut p, panel_id().child("head").child("close").child("press"), 45_000_000)
+        assert !p.app.popup
+        assert send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 47_000_000, "") & ui.ios.REQ_WANTS_KEYBOARD == 0
+
+        let row = list_id().child("Today, Friday 25 December").child("rows").index(p.app.store.tasks[0].id).child("line")
+        let _ = tap(mut p, row.child("text"), 50_000_000)
+        assert p.app.task == p.app.store.tasks[0].id
+        let _ = tap(mut p, page_id().child("head").child("back").child("press"), 60_000_000)
+        assert p.app.task == 0
+        let _ = tap(mut p, row.child("done"), 70_000_000)
+        assert p.app.store.tasks[0].done && p.app.task == 0
+        let _ = tap(mut p, page_id().child("undo").child("undo"), 80_000_000)
+        assert !p.app.store.tasks[0].done
+    }
+}
+
+test "one touch on the box moves a repeating task on once, and a line of the task page folds after a choice" {
+    provide { ui.WindowHost } {
+        let p = Phone.open([], 20812, 5)
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, 10_000_000, "")
+        let _ = tap(mut p, page_id().child("body").child("corner").child("add").child("press"), 20_000_000)
+        let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 25_000_000, "")
+        let _ = send(mut p, ui.engine.EV_COMMIT, 0.0, 0.0, 30_000_000, "Water plants today every 3 days")
+        let _ = tap(mut p, panel_id().child("entry").child("go"), 40_000_000)
+        let _ = tap(mut p, panel_id().child("head").child("close").child("press"), 45_000_000)
+        let rows = list_id().child("Today, Friday 25 December").child("rows")
+        let line = rows.index(p.app.store.tasks[0].id).child("line")
+        let _ = tap(mut p, line.child("done").child("box"), 50_000_000)
+        assert p.app.store.tasks[0].due == 20815 && !p.app.store.tasks[0].done
+
+        let _ = tap(mut p, page_id().child("undo").child("undo"), 60_000_000)
+        let _ = tap(mut p, line.child("text"), 70_000_000)
+        let facts = list_id().child("facts")
+        let _ = tap(mut p, facts.child("Priority").child("line"), 80_000_000)
+        assert p.app.panel is .Priority
+        let _ = tap(mut p, facts.child("levels").child("Urgent"), 90_000_000)
+        assert p.app.store.tasks[0].priority == 1 && p.app.panel is .Shut
+    }
+}
+
+test "a phone with glass draws the menu itself, unless the settings say solid" {
+    provide { ui.WindowHost } {
+        let p = Phone.open([], 20812, 5)
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, 10_000_000, "")
+        let tabs = page_id().child("tabs")
+        assert p.app.chrome() == 0 && p.surface.window.rect_of(tabs).is_some()
+        let _ = p.event(0, ui.engine.HostEvent { kind: GLASS, mods: 0, a: 0, b: 0, t_ns: 20_000_000 }, true, [])
+        assert p.surface.window.rect_of(tabs) is .None && p.app.chrome() % 256 == 28
+        let _ = p.event(0, ui.engine.HostEvent { kind: TAB, mods: 0, a: 1, b: 0, t_ns: 30_000_000 }, true, [])
+        assert p.app.tab is .Upcoming && p.app.chrome() % 256 == 29
+        let _ = p.event(0, ui.engine.HostEvent { kind: ADD, mods: 0, a: 0, b: 0, t_ns: 40_000_000 }, true, [])
+        // The popup covers the page, so the menu steps aside.
+        assert p.app.popup && p.app.chrome() % 256 == 5
+        ui.dispatch(mut p.surface.window, mut p.app, .ClosePopup)
+        ui.dispatch(mut p.surface.window, mut p.app, .SetSolid(1))
+        assert p.app.chrome() == 1
+        assert Phone.open(std.bytes.of_str(p.app.store.save()), 20812, 5).app.store.solid == 1
+    }
+}
+
+test "Upcoming shows every day at once, and a tapped day is scrolled to" {
+    provide { ui.WindowHost } {
+        let store = tood.Store {}
+        for i in 0..40u64 { store.put(tood.Task { id: store.fresh_id(), title: "Task $i", due: 20812 + (i / 6).to_i64() }) }
+        let p = Phone.open(std.bytes.of_str(store.save()), 20812, 5)
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, 10_000_000, "")
+        ui.dispatch(mut p.surface.window, mut p.app, .Show(.Upcoming))
+        let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 20_000_000, "")
+        for day in 20812..20819i64 { assert p.surface.window.rect_of(list_id().child("day $day")).is_some() }
+        let _ = tap(mut p, page_id().child("week").child("days").index(3), 30_000_000)
+        for i in 1..200u64 { let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 30_000_000 + i * 16_000_000, "") }
+        let .Some(day) = p.surface.window.rect_of(list_id().child("day 20815")) else { return assert false }
+        let .Some(list) = p.surface.window.rect_of(list_id()) else { return assert false }
+        assert p.surface.window.scroll_of(list_id()) > 500.0
+        assert std.num.max(day.y - list.y, list.y - day.y) < 2.0
+    }
+}
+
+test "a long list draws only a part, and scrolling still reaches its end" {
+    provide { ui.WindowHost } {
+        let p = Phone.open([], 20812, 5)
+        for i in 0..600u64 { p.app.store.put(tood.Task { id: p.app.store.fresh_id(), title: "Task $i", due: 20812 }) }
+        let t: u64 = 10_000_000
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, t, "")
+        assert p.app.rows < 200
+        // UIKit's pan arrives as scroll events under the pointer; a negative one moves the content up.
+        let _ = send(mut p, ui.engine.EV_MOVE, 150.0, 400.0, t, "")
+        for _k in 0..400u64 {
+            t += 16_000_000
+            let _ = send(mut p, ui.engine.EV_SCROLL, 0.0, -110.0, t, "")
+        }
+        // 600 rows of 60 points, less one screen.
+        assert p.surface.window.scroll_of(list_id()) > 34_000.0
+        assert p.app.rows >= 600
+    }
+}
