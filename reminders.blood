@@ -17,8 +17,10 @@ pub const ADD: u32 = 7008
 pub const TOP: u32 = 7009
 pub const PULL: u32 = 7010
 
-/// iOS keeps at most 64 waiting notifications per app.
-const MOST: u64 = 60
+/// Today and the midnights after it for which the number on the icon is set ahead.
+pub const DAYS_AHEAD: u64 = 8
+/// iOS keeps at most 64 waiting notifications per app, and each midnight above takes one.
+const MOST: u64 = 57
 
 @derive(std.Json)
 pub struct Reminder {
@@ -45,6 +47,14 @@ pub fn TooD.reminders(a: TooD) -> str {
         })
     }
     std.json.encode(out)
+}
+
+/// The number on the app's icon `ahead` days from now if nothing changes: what Today would show as "to go".
+pub fn TooD.count_on(a: TooD, ahead: u64) -> u64 {
+    let last = a.today + ahead.to_i64()
+    let n: u64 = 0
+    for t in a.store.tasks { if !t.done && !t.gone && t.due != tood.NO_DAY && t.due <= last { n += 1 } }
+    n
 }
 
 /// Opens the task a reminder was about. It may be gone by now; then nothing happens.
@@ -78,8 +88,21 @@ test "only open, timed tasks from today on are announced, soonest first" {
     assert a.task == 1
 }
 
-test "at most 60 are set, so iOS drops none" {
+test "the icon counts what is due and late, and grows at midnight" {
+    let a = TooD { store: tood.Store {}, today: 100 }
+    assert a.count_on(0) == 0
+    a.store.put(tood.Task { id: 1, title: "late", due: 98 })
+    a.store.put(tood.Task { id: 2, title: "today", due: 100, minute: 900 })
+    a.store.put(tood.Task { id: 3, title: "tomorrow", due: 101 })
+    a.store.put(tood.Task { id: 4, title: "some day" })
+    assert a.count_on(0) == 2 && a.count_on(0) == a.store.due_between(0, 100).len()
+    assert a.count_on(1) == 3 && a.count_on(7) == 3
+    let _ = a.store.complete(2, 100)
+    assert a.count_on(0) == 1
+}
+
+test "at most 57 are set, so iOS drops none" {
     let a = TooD { store: tood.Store {}, today: 1 }
     for i in 1..100u64 { a.store.put(tood.Task { id: i, title: "t", due: 5, minute: i.to_i64() }) }
-    assert std.json.decode<Vec<Reminder>>(a.reminders())?.len() == 60
+    assert std.json.decode<Vec<Reminder>>(a.reminders())?.len() == 57
 }

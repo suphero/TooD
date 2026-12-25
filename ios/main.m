@@ -31,41 +31,62 @@ enum { SyncAsk = 7001, SyncReply = 7002, OpenTask = 7003, Look = 7004, Glass = 7
         n = tood_ios_reminders(handle, out.mutableBytes, out.length);
     }
     out.length = n;
-    if ([out isEqualToData:self.set]) return;
     NSArray *list = [NSJSONSerialization JSONObjectWithData:out options:0 error:nil];
+    int32_t counts[9] = {0};
+    if (!tood_ios_counts(handle, counts, 9)) return;
+    [out appendBytes:counts length:sizeof counts];
+    if ([out isEqualToData:self.set]) return;
     self.set = out;
+    NSMutableArray *numbers = [NSMutableArray new];
+    BOOL any = NO;
+    for (int i = 0; i < 9; i++) { [numbers addObject:@(counts[i])]; any = any || (i && counts[i]); }
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    if (!list.count) { [center removeAllPendingNotificationRequests]; return; }
+    if (!list.count && !any) {
+        [center removeAllPendingNotificationRequests];
+        [center setBadgeCount:0 withCompletionHandler:nil];
+        return;
+    }
     // iOS asks the person only the first time.
-    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound | UNAuthorizationOptionBadge
                           completionHandler:^(BOOL granted, NSError *error) {
         if (!granted) { NSLog(@"Reminders are off: %@", error); return; }
-        dispatch_async(dispatch_get_main_queue(), ^{ if (self.set == out) [self schedule:list]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ if (self.set == out) [self schedule:list counts:numbers]; });
     }];
 }
-- (void)schedule:(NSArray *)list {
-    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    [center removeAllPendingNotificationRequests];
+// The day number names a calendar date; the time is local, wherever the phone is then.
++ (UNCalendarNotificationTrigger *)on:(double)number at:(NSInteger)minute {
     NSCalendar *utc = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
     utc.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+    NSDate *day = [NSDate dateWithTimeIntervalSince1970:number * 86400];
+    NSDateComponents *at = [utc components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:day];
+    at.hour = minute / 60;
+    at.minute = minute % 60;
+    return [UNCalendarNotificationTrigger triggerWithDateMatchingComponents:at repeats:NO];
+}
+- (void)schedule:(NSArray *)list counts:(NSArray<NSNumber *> *)counts {
+    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+    [center removeAllPendingNotificationRequests];
+    [center setBadgeCount:counts[1].integerValue withCompletionHandler:nil];
+    // A notification with nothing but a number changes the icon at midnight without a sound or a banner.
+    for (NSUInteger i = 2; i < counts.count; i++) {
+        UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+        content.badge = counts[i];
+        [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:[NSString stringWithFormat:@"count-%lu", (unsigned long)i]
+            content:content trigger:[Reminders on:counts[0].doubleValue + i - 1 at:0]] withCompletionHandler:nil];
+    }
     for (NSDictionary *r in list) {
-        // The day number names a calendar date; the time is local, wherever the phone is then.
-        NSDate *day = [NSDate dateWithTimeIntervalSince1970:[r[@"day"] doubleValue] * 86400];
-        NSDateComponents *at = [utc components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:day];
-        at.hour = [r[@"minute"] integerValue] / 60;
-        at.minute = [r[@"minute"] integerValue] % 60;
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = r[@"title"];
         content.body = r[@"about"];
         content.sound = UNNotificationSound.defaultSound;
         [center addNotificationRequest:[UNNotificationRequest requestWithIdentifier:[r[@"id"] stringValue] content:content
-            trigger:[UNCalendarNotificationTrigger triggerWithDateMatchingComponents:at repeats:NO]] withCompletionHandler:nil];
+            trigger:[Reminders on:[r[@"day"] doubleValue] at:[r[@"minute"] integerValue]]] withCompletionHandler:nil];
     }
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
     (void)center; (void)notification;
-    done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+    done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound | UNNotificationPresentationOptionBadge);
 }
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))done {

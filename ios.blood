@@ -143,6 +143,19 @@ pub fn ios_sync(handle: u64, t_ns: u64, reply: [u8]) -> bool {
     }
 }
 
+/// The day number, then the number for the app's icon today and after each of the next midnights.
+@export("tood_ios_counts")
+pub fn ios_counts(handle: u64, mut out: [i32]) -> bool {
+    if out.len() < DAYS_AHEAD + 1 { return false }
+    let counts = std.hot.with_box<Phone, Vec<u64>>(handle) { p =>
+        let all: Vec<u64> = [p.app.today.to_u64()]
+        for i in 0..DAYS_AHEAD { all.push(p.app.count_on(i)) }
+        all
+    }
+    for i in 0..counts.len() { out[i] = counts[i].to_i32() }
+    true
+}
+
 /// The reminders to set, as JSON. A result larger than `out` means "call again".
 @export("tood_ios_reminders")
 pub fn ios_reminders(handle: u64, mut out: [u8]) -> u64 {
