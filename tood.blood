@@ -629,8 +629,19 @@ pub fn clock_words(minute: i64) -> str {
 }
 
 priv fn repeat_words(every: u64, unit: u64) -> str {
+    if unit > tood.MONTH_DAY {
+        let day = unit - tood.MONTH_DAY
+        let on = if day == 31 { "last day" } else { ordinal(day) }
+        return "${repeat_words(every, tood.MONTHS)} on the $on"
+    }
     let one = if unit == tood.WORKDAYS { "weekday" } else if unit == tood.WEEKS { "week" } else if unit == tood.MONTHS { "month" } else { "day" }
     if every == 1 { "every $one" } else { "every $every ${one}s" }
+}
+
+priv fn ordinal(n: u64) -> str {
+    let teen = n / 10 == 1
+    let end = if teen { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }
+    "$n$end"
 }
 
 priv fn when_words(due: i64, minute: i64, every: u64, unit: u64, today: i64) -> str {
@@ -661,7 +672,7 @@ priv fn priority_word(n: u64) -> str {
 
 pub fn TooD.hint(a: TooD) -> str {
     if a.task != 0 {
-        return match a.edit { .Step => "Add a step", .Title => "Task name", .Note => "Note", .When => "3pm, friday 3pm, every monday", .Label => "Label name" }
+        return match a.edit { .Step => "Add a step", .Title => "Task name", .Note => "Note", .When => "friday 3pm, every monday, every 1st", .Label => "Label name" }
     }
     if a.pairing { return "https://address token" }
     if a.naming { return "Section name" }
@@ -1537,6 +1548,10 @@ test "a task can be renamed, dated by typing and given steps" {
 }
 
 test "days and times read naturally" {
+    assert repeat_words(1, tood.MONTH_DAY + 1) == "every month on the 1st"
+    assert repeat_words(3, tood.MONTH_DAY + 12) == "every 3 months on the 12th"
+    assert repeat_words(1, tood.MONTH_DAY + 22) == "every month on the 22nd"
+    assert repeat_words(1, tood.MONTH_DAY + 31) == "every month on the last day"
     assert day_words(20813, 20812) == "Tomorrow"
     assert day_words(20815, 20812) == "Mon"
     assert day_words(20823, 20812) == "5 Jan"

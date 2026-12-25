@@ -10,6 +10,8 @@ pub const DAYS: u64 = 0
 pub const WORKDAYS: u64 = 1
 pub const WEEKS: u64 = 2
 pub const MONTHS: u64 = 3
+/// Added to a day from 1 to 31: months again, but always on that day, or on the last one of a shorter month.
+pub const MONTH_DAY: u64 = 100
 
 @derive(std.Json)
 pub struct Task {
@@ -208,6 +210,7 @@ pub fn Store.task_from(mut s: Store, q: Quick) -> Task {
 pub fn next_due(from: i64, every: u64, unit: u64, today: i64) -> i64 {
     let step = std.num.max(every, 1).to_i64()
     let start = if from == NO_DAY { today } else { from }
+    if unit > MONTH_DAY { return next_month_day(start, step, unit - MONTH_DAY, today) }
     let n: i64 = 1
     // Counting from `start` each time keeps Jan 31 on the last day of later months.
     loop {
@@ -221,6 +224,21 @@ pub fn next_due(from: i64, every: u64, unit: u64, today: i64) -> i64 {
         let free = unit == WORKDAYS && weekday_of(day) >= 5
         if day > today && !free { return day }
         n += 1
+    }
+}
+
+/// The day is kept apart from `start`, so the 31st comes back after a February.
+priv fn next_month_day(start: i64, step: i64, on: u64, today: i64) -> i64 {
+    let at = std.time.civil_from_days(start)
+    // January has every day from 1 to 31; adding months then shortens it where needed.
+    let d = std.num.min(on, 31).to_u8()
+    // A saved file or a server could hold anything; what is not a day counts as the last one.
+    let base = if d >= 1 && d <= 31 { day(at.year, 1, d) } else { day(at.year, 1, 31) }
+    let n = at.month.to_i64() - 1
+    loop {
+        let next = std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(base), n))
+        if next > start && next > today { return next }
+        n += step
     }
 }
 
@@ -438,6 +456,16 @@ test "repeats land after today and keep the end of the month" {
     assert weekday_of(fri) == 4
     assert next_due(fri, 1, WORKDAYS, fri) == fri + 3
     assert next_due(fri - 30, 1, WEEKS, fri) == fri + 5
+}
+
+test "a day of the month stays that day" {
+    let first = MONTH_DAY + 1
+    assert next_due(day(2027, 1, 1), 1, first, day(2027, 1, 1)) == day(2027, 2, 1)
+    assert next_due(day(2026, 12, 1), 1, first, day(2027, 3, 10)) == day(2027, 4, 1)
+    assert next_due(day(2026, 11, 15), 3, MONTH_DAY + 15, day(2026, 11, 15)) == day(2027, 2, 15)
+    let feb = next_due(day(2027, 1, 31), 1, MONTH_DAY + 31, day(2027, 1, 31))
+    assert feb == day(2027, 2, 28)
+    assert next_due(feb, 1, MONTH_DAY + 31, feb) == day(2027, 3, 31)
 }
 
 test "completing takes the steps along and undo puts everything back" {

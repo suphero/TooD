@@ -12,7 +12,7 @@ The app draws its own screen on the GPU. Both phones share the same Blood code f
 
 ## What it does
 
-- **Quick add.** Type `Buy bulbs tomorrow 5pm p2 #Home @garden` and the date, time, priority, project and label are picked out. `every monday` repeats a task.
+- **Quick add.** Type `Buy bulbs tomorrow 5pm p2 #Home @garden` and the date, time, priority, project and label are picked out. `every monday`, `every 1st` or `every 3 months on the 15th` repeats a task.
 - **Today, Upcoming, Projects and Search.** Upcoming goes on as far as you scroll, with a week strip and a month to jump ahead.
 - **Tasks** with notes, steps, labels, four priorities, projects and sections. Completing or deleting one can be undone.
 - **Reminders** at the task's time, 10 minutes before or an hour before. They work without a network.

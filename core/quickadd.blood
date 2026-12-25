@@ -69,7 +69,7 @@ priv fn take(mut q: Quick, words: Vec<str>, i: u64, today: i64) -> u64 {
         }
         return 3
     }
-    if w == "every" { return repeat(mut q, next, third, today) }
+    if w == "every" { return repeat(mut q, words, i, today) }
     if month_named(w) is .Some(m) {
         let d = number(next) ?? 0
         if day_in_year(m, d, today) is .Some(due) { q.due = due; return 2 }
@@ -80,7 +80,20 @@ priv fn take(mut q: Quick, words: Vec<str>, i: u64, today: i64) -> u64 {
     0
 }
 
-priv fn repeat(mut q: Quick, next: str, third: str, today: i64) -> u64 {
+priv fn repeat(mut q: Quick, words: Vec<str>, i: u64, today: i64) -> u64 {
+    let next = word(words, i + 1)
+    let third = word(words, i + 2)
+    // "every 1st", "every last day", "every 15th of the month"
+    let day = month_day(words, i + 1, false)
+    if day.used > 0 {
+        let end = i + 1 + day.used
+        let of = word(words, end) == "of"
+        if of && word(words, end + 1) == "month" { return on_day(mut q, 1, day.day, today, 3 + day.used) }
+        if of && word(words, end + 2) == "month" { return on_day(mut q, 1, day.day, today, 4 + day.used) }
+        // "every 1st monday" and "every 1st may" mean something else.
+        if weekday_named(word(words, end), true).is_some() || month_named(word(words, end)).is_some() { return 0 }
+        return on_day(mut q, 1, day.day, today, 1 + day.used)
+    }
     if weekday_named(next, true) is .Some(d) {
         q.every = 1
         q.unit = WEEKS
@@ -94,6 +107,10 @@ priv fn repeat(mut q: Quick, next: str, third: str, today: i64) -> u64 {
         return 2
     }
     if unit_named(next) is .Some(u) {
+        if u == MONTHS {
+            let on = after_on(words, i + 2)
+            if on.used > 0 { return on_day(mut q, 1, on.day, today, 2 + on.used) }
+        }
         q.every = 1
         q.unit = u
         if q.due == NO_DAY { q.due = today }
@@ -101,12 +118,50 @@ priv fn repeat(mut q: Quick, next: str, third: str, today: i64) -> u64 {
     }
     let n = number(next) ?? 0
     if n > 0 && n <= 999 && unit_named(third) is .Some(u) {
+        if u == MONTHS {
+            let on = after_on(words, i + 3)
+            if on.used > 0 { return on_day(mut q, n, on.day, today, 3 + on.used) }
+        }
         q.every = n
         q.unit = u
         if q.due == NO_DAY { q.due = today }
         return 3
     }
     0
+}
+
+priv fn on_day(mut q: Quick, every: u64, day: u64, today: i64, used: u64) -> u64 {
+    q.every = every
+    q.unit = MONTH_DAY + day
+    q.due = next_due(today - 1, 1, q.unit, today - 1)
+    used
+}
+
+priv fn word(words: Vec<str>, i: u64) -> str { if i < words.len() { std.text.lower(words[i]) } else { "" } }
+
+/// A day of the month and how many words it took; none when `used` is 0.
+@derive(Copy)
+priv struct MonthDay {
+    day: u64 = 0
+    used: u64 = 0
+}
+
+/// "on the 1st", "on 1" or "on the last day".
+priv fn after_on(words: Vec<str>, i: u64) -> MonthDay {
+    if word(words, i) != "on" { return MonthDay {} }
+    let skip: u64 = if word(words, i + 1) == "the" { 2 } else { 1 }
+    let d = month_day(words, i + skip, true)
+    if d.used == 0 { d } else { MonthDay { day: d.day, used: d.used + skip } }
+}
+
+/// "1st" or "last day", and a bare "1" where only a day can stand.
+priv fn month_day(words: Vec<str>, i: u64, bare: bool) -> MonthDay {
+    let w = word(words, i)
+    if w == "last" && word(words, i + 1) == "day" { return MonthDay { day: 31, used: 2 } }
+    let ending = w.ends_with("st") || w.ends_with("nd") || w.ends_with("rd") || w.ends_with("th")
+    if !ending && !bare { return MonthDay {} }
+    let d = number(if ending { w[0..w.len() - 2].clone() } else { w }) ?? 0
+    if d == 0 || d > 31 { MonthDay {} } else { MonthDay { day: d, used: 1 } }
 }
 
 priv fn number(s: str) -> Option<u64> {
@@ -194,6 +249,24 @@ test "repeats" {
     let two_weeks = parse("Water plants every 2 weeks", FRI)
     assert two_weeks.every == 2 && two_weeks.unit == WEEKS && two_weeks.due == FRI
     assert parse("Standup every weekday", FRI).unit == WORKDAYS
+}
+
+test "a day of every month" {
+    let rent = parse("Pay rent every 1st 9am p1", FRI)
+    assert rent.title == "Pay rent" && rent.every == 1 && rent.unit == MONTH_DAY + 1
+    assert rent.due == FRI + 7 && rent.minute == 540 && rent.priority == 1
+    for line in ["Rent every month on the 1st", "Rent every month on 1", "Rent every 1st of the month", "Rent every 1st of month"] {
+        let q = parse(line, FRI)
+        assert q.title == "Rent" && q.unit == MONTH_DAY + 1 && q.due == FRI + 7
+    }
+    // Today counts when it is that day.
+    assert parse("Report every 25th", FRI).due == FRI
+    let quarter = parse("Tax every 3 months on the 15th", FRI)
+    assert quarter.title == "Tax" && quarter.every == 3 && quarter.unit == MONTH_DAY + 15 && quarter.due == FRI + 21
+    assert parse("Backup every last day", FRI).due == FRI + 6
+    assert parse("Backup every month", FRI).unit == MONTHS
+    assert parse("Meet every 32nd", FRI).title == "Meet every 32nd"
+    assert parse("Meet every 1st monday", FRI).every == 0
 }
 
 test "dates" {
