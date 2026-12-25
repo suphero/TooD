@@ -350,15 +350,13 @@ pub fn Store.remove_project(mut s: Store, id: u64) {
     }
 }
 
-/// Points this device at a server, which then gets everything from the start.
+/// Points this device at a server. The first sync sends only what was changed here and asks for
+/// everything the server has, so an old copy never replaces a newer one there.
 pub fn Store.pair(mut s: Store, server: str, token: str) {
     s.server = server.clone()
     s.token = token.clone()
     s.user = ""
     s.seen = 0
-    for i in 0..s.tasks.len() { s.tasks[i].edit = s.stamp() }
-    for i in 0..s.projects.len() { s.projects[i].edit = s.stamp() }
-    for i in 0..s.sections.len() { s.sections[i].edit = s.stamp() }
 }
 
 /// Everything the server does not have yet.
@@ -368,6 +366,22 @@ pub fn Store.unsent(s: Store) -> Changes {
     for p in s.projects { if p.edit > 0 { c.projects.push(p.clone()) } }
     for x in s.sections { if x.edit > 0 { c.sections.push(x.clone()) } }
     c
+}
+
+/// The server has `sent` and `all`, and nothing else. What it lacks, such as after moving to an empty one, goes out next.
+priv fn Store.offer_missing(mut s: Store, sent: Changes, all: Changes) {
+    let tasks: Set<u64> = Set.new()
+    for r in sent.tasks { let _ = tasks.insert(r.id) }
+    for r in all.tasks { let _ = tasks.insert(r.id) }
+    let projects: Set<u64> = Set.new()
+    for r in sent.projects { let _ = projects.insert(r.id) }
+    for r in all.projects { let _ = projects.insert(r.id) }
+    let sections: Set<u64> = Set.new()
+    for r in sent.sections { let _ = sections.insert(r.id) }
+    for r in all.sections { let _ = sections.insert(r.id) }
+    for i in 0..s.tasks.len() { if s.tasks[i].edit == 0 && !tasks.contains(s.tasks[i].id) { s.tasks[i].edit = s.stamp() } }
+    for i in 0..s.projects.len() { if s.projects[i].edit == 0 && !projects.contains(s.projects[i].id) { s.projects[i].edit = s.stamp() } }
+    for i in 0..s.sections.len() { if s.sections[i].edit == 0 && !sections.contains(s.sections[i].id) { s.sections[i].edit = s.stamp() } }
 }
 
 /// Takes in the server's answer to `sent`. A record edited again meanwhile keeps the newer edit,
@@ -388,6 +402,7 @@ pub fn Store.merge(mut s: Store, sent: Changes, reply: Changes) {
         let at = s.sections.find_index { t => t.id == r.id }
         if at is .Some(i) { if s.sections[i].edit == 0 { s.sections[i] = r.clone() } } else { s.sections.push(r.clone()) }
     }
+    if sent.seen == 0 { s.offer_missing(sent, reply) }
     s.seen = std.num.max(s.seen, reply.seen)
     // The server knows about these deletions now, so this device can forget them.
     s.tasks.retain { t => !t.gone || t.edit > 0 }
@@ -532,6 +547,41 @@ test "an edit made while syncing is not lost" {
     let again = s.unsent()
     s.merge(again, Changes { seen: 6, tasks: [Task { id, title: "second", rev: 6 }] })
     assert s.unsent().tasks.is_empty() && s.tasks[0].rev == 6
+}
+
+test "a new device gets the server's list and adds its own tasks to it" {
+    let s = Store {}
+    s.claim(7)
+    let own = s.fresh_id()
+    s.put(Task { id: own, title: "typed before signing in" })
+    s.pair("https://x", "t")
+    let sent = s.unsent()
+    assert sent.seen == 0 && sent.tasks.len() == 1
+    s.merge(sent, Changes { seen: 4, tasks: [Task { id: 9, title: "from the server", rev: 3 }, Task { id: own, title: "typed before signing in", rev: 4 }] })
+    assert s.tasks.len() == 2 && s.unsent().tasks.is_empty()
+}
+
+test "connecting again never puts old copies over newer ones" {
+    let s = Store { device: 1, seen: 3, tasks: [
+        Task { id: 1, title: "old name", rev: 1 }, Task { id: 2, title: "deleted elsewhere", rev: 2 }, Task { id: 3, title: "changed here", rev: 3 }
+    ] }
+    s.put(Task { id: 3, title: "changed here while away", rev: 3 })
+    s.pair("https://x", "t")
+    let sent = s.unsent()
+    assert sent.seen == 0 && sent.tasks.len() == 1 && sent.tasks[0].id == 3
+    s.merge(sent, Changes { seen: 6, tasks: [
+        Task { id: 1, title: "new name", rev: 4 }, Task { id: 2, title: "deleted elsewhere", rev: 5, gone: true }, Task { id: 3, title: "changed here while away", rev: 6 }
+    ] })
+    assert s.tasks.len() == 2 && s.tasks[0].title == "new name" && s.tasks[1].title == "changed here while away"
+    assert s.unsent().tasks.is_empty()
+}
+
+test "a server that lacks a record gets it on the next sync" {
+    let s = Store { device: 1, seen: 3, tasks: [Task { id: 1, title: "a", rev: 1 }], projects: [Project { id: 5, name: "Work", rev: 2 }] }
+    s.pair("https://empty", "t")
+    let sent = s.unsent()
+    s.merge(sent, Changes {})
+    assert s.unsent().tasks.len() == 1 && s.unsent().projects.len() == 1
 }
 
 test "a deletion elsewhere removes the task here" {
