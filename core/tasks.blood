@@ -81,6 +81,8 @@ pub struct Store {
     /// Where this device syncs, and the key for it. Never sent as a record.
     server: str = ""
     token: str = ""
+    /// The username, if this device knows it; only shown.
+    user: str = ""
     /// This device's settings (settings.blood): 0 looks like the phone, 1 is light, 2 is dark.
     look: u64 = 0
     /// The accent color's number (tood.blood).
@@ -352,6 +354,7 @@ pub fn Store.remove_project(mut s: Store, id: u64) {
 pub fn Store.pair(mut s: Store, server: str, token: str) {
     s.server = server.clone()
     s.token = token.clone()
+    s.user = ""
     s.seen = 0
     for i in 0..s.tasks.len() { s.tasks[i].edit = s.stamp() }
     for i in 0..s.projects.len() { s.projects[i].edit = s.stamp() }

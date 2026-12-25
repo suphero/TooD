@@ -58,12 +58,26 @@ pub fn TooD.hurry(mut a: TooD) {
     a.asked_at = 0
 }
 
-/// Prepares a request if there is something to send or it is time to look for news.
+/// Prepares a request if there is something to send or it is time to look for news. Signing in or out goes first.
 pub fn TooD.ask(mut a: TooD, now_s: u64) {
     // The result of a pull stays for two of the native side's rounds.
     if a.pulled > 2 { a.pulled = if a.pulled == 4 { 3 } else { 0 } }
-    if a.store.server.is_empty() || a.broken { return }
+    if a.broken { return }
     let waited = now_s.saturating_sub(a.asked_at)
+    if !(a.called is .Nothing) {
+        if waited < GIVE_UP_S { return }
+        a.called_back("000")
+    }
+    if a.sending is .None || waited >= GIVE_UP_S {
+        if std.mem.take(mut a.call) is .Some(c) {
+            a.outbox = std.json.encode(Outbox { url: c.url.clone(), token: c.token.clone(), body: c.body.clone() })
+            a.sending = .None
+            a.called = c.kind
+            a.asked_at = now_s
+            return
+        }
+    }
+    if a.store.server.is_empty() { return }
     if a.sending is .Some(_) && waited < GIVE_UP_S { return }
     let c = a.store.unsent()
     let news = c.tasks.len() + c.projects.len() + c.sections.len() > 0
@@ -77,11 +91,16 @@ pub fn TooD.ask(mut a: TooD, now_s: u64) {
 
 /// `reply` is the three-digit HTTP status and the body, "000" if the server was not reached.
 pub fn TooD.answer(mut a: TooD, reply: str) {
+    if !(a.called is .Nothing) {
+        a.asked_at = 0
+        a.called_back(reply)
+        return
+    }
     let .Some(sent) = std.mem.take(mut a.sending) else { return }
     a.failed = true
     if a.pulled == 2 { a.pulled = 4 }
     if reply.starts_with("401") {
-        a.sync_note = "The server refused the token"
+        a.sync_note = "The server signed this device out. Connect again."
         return
     }
     if !reply.starts_with("200") {

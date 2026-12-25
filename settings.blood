@@ -22,8 +22,10 @@ pub fn TooD.dress(mut a: TooD) {
 
 /// Stops syncing. The tasks stay on this phone and on the server.
 pub fn TooD.disconnect(mut a: TooD) {
+    a.sign_out()
     a.store.server = ""
     a.store.token = ""
+    a.store.user = ""
     a.sending = .None
     a.outbox = ""
     a.failed = false
@@ -85,6 +87,7 @@ pub fn TooD.settings_page(a: TooD, mut v: ui.View<Msg>) {
             let address = words(mut v, 17.0, ui.FACE_REGULAR, ink(a.paint))
             v.col("server", ui.Box { gap: 3.0 }) { mut v =>
                 v.text("address", host(a.store.server), address)
+                if !a.store.user.is_empty() { v.text("user", "Username ${a.store.user}", small) }
                 if !a.sync_note.is_empty() {
                     let note = words(mut v, 14.0, ui.FACE_REGULAR, if a.failed { ochre(a.paint) } else { faint(a.paint) })
                     v.text("note", a.sync_note, note)
@@ -92,8 +95,9 @@ pub fn TooD.settings_page(a: TooD, mut v: ui.View<Msg>) {
             }
             v.row("sync", ui.Box { gap: 8.0 }) { mut v =>
                 choice(mut v, a.paint, "Sync now", false, .SyncNow)
-                choice(mut v, a.paint, "Change server", a.pairing, .Pair)
+                choice(mut v, a.paint, "Change server", false, .Pair)
             }
+            choice(mut v, a.paint, if a.store.user.is_empty() { "Set a username and password" } else { "Change password" }, false, .SetPassword)
             let danger = v.style(ui.Style {
                 bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)), color: .Some(plum(a.paint)), radius: 9.0
                 font: ui.Font.aligned(15.0, ui.FACE_REGULAR, .Center), pad: middle(44.0, 15.0)

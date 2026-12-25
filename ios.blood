@@ -143,6 +143,10 @@ pub fn ios_sync(handle: u64, t_ns: u64, reply: [u8]) -> bool {
     }
 }
 
+/// Whether the keyboard is typing something private; see `TooD.privacy`.
+@export("tood_ios_privacy")
+pub fn ios_privacy(handle: u64) -> u32 { std.hot.with_box<Phone, u32>(handle) { p => p.app.privacy() } }
+
 /// The day number, then the number for the app's icon today and after each of the next midnights.
 @export("tood_ios_counts")
 pub fn ios_counts(handle: u64, mut out: [i32]) -> bool {

@@ -570,6 +570,21 @@ API_AVAILABLE(ios(26.0))
     UIUserInterfaceStyle style = (UIUserInterfaceStyle)tood_ios_look(handle);
     if (self.window.overrideUserInterfaceStyle != style) self.window.overrideUserInterfaceStyle = style;
     if (@available(iOS 26.0, *)) [(GlassMenu *)self.glass update];
+    [self guard:tood_ios_privacy(handle)];
+}
+// Keeps a password out of the keyboard's suggestions and of screen recordings. Enter moves between the
+// steps of signing in without a touch, so while that lasts this looks again by itself.
+- (void)guard:(uint32_t)privacy {
+    UITextField *field = [self.sync.surface valueForKey:@"input"];
+    BOOL secret = privacy == 2;
+    UITextAutocapitalizationType capitals = privacy ? UITextAutocapitalizationTypeNone : UITextAutocapitalizationTypeSentences;
+    if (field.secureTextEntry != secret || field.autocapitalizationType != capitals) {
+        field.secureTextEntry = secret;
+        field.autocapitalizationType = capitals;
+        [field reloadInputViews];
+    }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(wear) object:nil];
+    if (privacy) [self performSelector:@selector(wear) withObject:nil afterDelay:0.1];
 }
 // Tells Blood whether the phone is dark; tried again until the first layout has opened the app.
 - (void)look {

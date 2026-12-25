@@ -45,8 +45,14 @@ pub struct TooD {
     /// The saved file could not be read; nothing is saved over it.
     broken: bool = false
     dirty: bool = false
-    /// The text field takes the server's address and token.
+    /// The text field takes what connects a server; see signin.blood.
     pairing: bool = false
+    step: SignIn = .Address
+    address: str = ""
+    name: str = ""
+    /// A request to make before the next sync, and the one whose answer is awaited.
+    call: Option<Call> = .None
+    called: CallKind = .Nothing
     /// The text field takes a new section's name.
     naming: bool = false
     /// The list of finished tasks is open.
@@ -125,6 +131,7 @@ pub enum Msg {
     SyncNow
     ToTop
     Disconnect
+    SetPassword
 }
 
 /// Longest text the iOS keyboard accepts, in UTF-8 bytes.
@@ -195,6 +202,7 @@ pub fn TooD.rise<M>(mut a: TooD, mut w: ui.Scene<M>, now_ns: u64, still: bool) -
 pub fn TooD.close_popup(mut a: TooD) {
     a.popup = false
     a.pairing = false
+    a.step = .Address
     a.naming = false
     a.founding = false
     a.kept = .None
@@ -477,6 +485,12 @@ pub fn TooD.update(mut a: TooD, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.open_popup(mut cmds)
             a.pairing = true
         }
+        .SetPassword => {
+            a.open_popup(mut cmds)
+            a.pairing = true
+            a.step = .NewName
+            a.draft = a.store.user.clone()
+        }
         .DeleteProject(id) => {
             if !a.sure {
                 a.sure = true
@@ -514,9 +528,7 @@ priv fn TooD.offer_undo(mut a: TooD, before: Vec<tood.Task>, what: str, mut cmds
 priv fn TooD.submit(mut a: TooD) {
     let text = a.draft.trim().clone()
     if a.pairing {
-        if a.pair(text) {
-            a.close_popup()
-        } else { a.note = "That line has no address and token. Copy it again with cloud/pair.sh" }
+        a.sign_step()
         return
     }
     if a.founding {
@@ -674,7 +686,7 @@ pub fn TooD.hint(a: TooD) -> str {
     if a.task != 0 {
         return match a.edit { .Step => "Add a step", .Title => "Task name", .Note => "Note", .When => "friday 3pm, every monday, every 1st", .Label => "Label name" }
     }
-    if a.pairing { return "https://address token" }
+    if a.pairing { return a.sign_hint() }
     if a.naming { return "Section name" }
     if a.founding { return "Project name" }
     if !a.popup { "Find tasks, labels, projects" } else { "What's next?" }
@@ -898,7 +910,7 @@ priv fn add_button(mut v: ui.View<Msg>, p: Paint) {
 }
 
 priv fn TooD.popup_title(a: TooD) -> str {
-    if a.pairing { return "Connect a server" }
+    if a.pairing { return a.sign_title() }
     if a.founding { return "New project" }
     if a.naming { return "New section" }
     if a.task != 0 {
@@ -938,7 +950,7 @@ priv fn TooD.popup_over(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) 
                 }
                 v.row("entry", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     entry(mut v)
-                    let name = if a.pairing { "Connect" } else if a.founding || a.naming { "Create" } else if a.task != 0 && !(a.edit is .Step) { "Save" } else { "Add" }
+                    let name = if a.pairing { a.sign_button() } else if a.founding || a.naming { "Create" } else if a.task != 0 && !(a.edit is .Step) { "Save" } else { "Add" }
                     v.button_box("go", name, .Fixed(if name.len() > 4 { 88.0 } else { 68.0 }), .Fixed(48.0), go, .Submit)
                 }
                 a.popup_note(mut v, task)
@@ -960,7 +972,10 @@ priv fn TooD.popup_note(a: TooD, mut v: ui.View<Msg>, task: bool) {
     } else if task {
         let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
         v.text("note", "You can type it all: friday 3pm p1 #Work @calls", small)
-    } else if a.pairing || (a.task != 0 && a.edit is .When) {
+    } else if a.pairing {
+        let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
+        v.text("note", a.sign_note(), small)
+    } else if a.task != 0 && a.edit is .When {
         // Android hides the field's own hint while typing.
         let small = words(mut v, 14.0, ui.FACE_REGULAR, faint(a.paint))
         v.text("note", "Like: ${a.hint()}", small)
@@ -1492,7 +1507,7 @@ priv fn choice(mut v: ui.View<Msg>, p: Paint, name: str, on: bool, move msg: Msg
 impl ui.App<Msg> for TooD {
     fn draw(s: TooD, mut v: ui.View<Msg>) {
         s.view(mut v) { mut v =>
-            let style = v.style(entry_style(s.draft.is_empty(), s.paint))
+            let style = v.style(s.entry_look(s.draft))
             v.field("draft", s.hint(), s.draft, ui.FieldSpec { h: .Fixed(48.0), style }) { move text => Msg.Draft(move text) }
         }
     }

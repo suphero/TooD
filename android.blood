@@ -38,14 +38,21 @@ pub struct AndroidPhone {
 impl ui.App<Msg> for AndroidScreen {
     fn draw(s: AndroidScreen, mut v: ui.View<Msg>) {
         s.app.view(mut v) { mut v =>
-            s.draft.declare(mut v, "draft", s.app.hint(), entry_style(s.draft.value.is_empty(), s.app.paint))
+            s.draft.declare(mut v, "draft", s.app.hint(), s.app.entry_look(s.draft.value))
         }
     }
     fn on(mut s: AndroidScreen, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         s.app.update(msg, mut cmds)
-        // Many messages change the text; tell the keyboard too.
-        if s.app.draft != s.draft.value { s.draft.set(s.app.draft.clone(), s.app.draft.len(), s.app.draft.len()) }
+        s.tell_keyboard()
     }
+}
+
+/// Many messages change the text, or what kind of text it is; the keyboard has to know.
+priv fn AndroidScreen.tell_keyboard(mut s: AndroidScreen) {
+    if s.app.draft != s.draft.value { s.draft.set(s.app.draft.clone(), s.app.draft.len(), s.app.draft.len()) }
+    s.draft.keyboard = match s.app.privacy() { 0 => .Text, 1 => .Plain, _ => .Password }
+    // While signing in, "Done" would close the keyboard after a wrong password and "Next" would leave the field.
+    s.draft.action = if s.app.pairing { .Go } else { .Done }
 }
 
 /// A first start has no file yet; it opens an empty list.
@@ -109,6 +116,7 @@ pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEv
             if p.screen.app.pulled != before { p.surface.inner.window.invalidate() }
         } else if ev.a == SYNC_REPLY.to_i32() {
             p.screen.app.answer(std.text.from_utf8_lossy(data))
+            p.screen.tell_keyboard()
             p.surface.inner.window.invalidate()
         } else if ev.a == LOOK.to_i32() {
             p.screen.app.phone_look(std.text.from_utf8_lossy(data) == "1")
@@ -139,6 +147,7 @@ pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEv
         }
     } else if p.screen.draft.receive(p.screen.app.field(), ev, data) {
         p.screen.app.draft = p.screen.draft.value.clone()
+        if !p.screen.app.draft.is_empty() { p.screen.app.note = "" }
         p.surface.inner.window.invalidate()
     } else {
         ui.android.route(mut p.surface.inner.window, mut p.screen, ev)

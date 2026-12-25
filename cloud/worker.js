@@ -2,6 +2,7 @@
 // This file checks the token, keeps the records, and passes calls on.
 import { DurableObject } from "cloudflare:workers";
 import api from "./api.wasm";
+import { Logins, isPass } from "./login.js";
 
 const MOST = 8 * 1024 * 1024; // bytes in one request
 const encoder = new TextEncoder();
@@ -9,9 +10,8 @@ const decoder = new TextDecoder();
 
 const refuse = (status, message) => Response.json({ error: message }, { status });
 
-async function allowed(request, token) {
+async function isToken(given, token) {
   if (!token || token.length < 32) return false; // without a proper secret nobody gets in
-  const given = (request.headers.get("Authorization") ?? "").replace(/^Bearer /i, "");
   const hash = (text) => crypto.subtle.digest("SHA-256", encoder.encode(text));
   const [a, b] = await Promise.all([hash(given), hash(token)]);
   return crypto.subtle.timingSafeEqual(a, b);
@@ -19,26 +19,35 @@ async function allowed(request, token) {
 
 export default {
   async fetch(request, env) {
-    if (!(await allowed(request, env.TOOD_TOKEN))) {
-      return refuse(401, "Send the token as 'Authorization: Bearer <token>'.");
+    const url = new URL(request.url);
+    const call = `${request.method} ${url.pathname}`;
+    // One person's list is one object, so changes from all their devices are put in one order.
+    const records = env.RECORDS.getByName("tood");
+    const key = (request.headers.get("Authorization") ?? "").replace(/^Bearer /i, "");
+    const signingIn = call === "POST /v1/login"; // the only call without a key
+    if (!signingIn && !(await isToken(key, env.TOOD_TOKEN)) && !(isPass(key) && (await records.knows(key)))) {
+      return refuse(401, "Sign in at /v1/login, or send the token as 'Authorization: Bearer <token>'.");
     }
+    if (signingIn && Number(request.headers.get("Content-Length") ?? MOST) > 4096) return refuse(413, "Too large.");
     if (Number(request.headers.get("Content-Length") ?? 0) > MOST) return refuse(413, "Too large.");
     const body = await request.text();
     if (body.length > MOST) return refuse(413, "Too large.");
-    const url = new URL(request.url);
-    // One person's list is one object, so changes from all their devices are put in one order.
-    const [status, text] = await env.RECORDS.getByName("tood").call(request.method, url.pathname + url.search, body);
+    const [status, text] = await (LOGIN_CALLS.has(call)
+      ? records.login(call, body, key)
+      : records.call(request.method, url.pathname + url.search, body));
     const empty = status === 204 || text === "";
     return new Response(empty ? null : text, { status, headers: empty ? {} : { "Content-Type": "application/json" } });
   },
 };
 
+const LOGIN_CALLS = new Set(["POST /v1/login", "POST /v1/password", "DELETE /v1/password", "POST /v1/logout"]);
 const KINDS = ["tasks", "projects", "sections"];
 
 export class Records extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.logins = new Logins(this.sql);
     // A record is stored as the JSON that Blood wrote, so a new field needs no change here.
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS records (
@@ -48,6 +57,17 @@ export class Records extends DurableObject {
       CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id = 1), rev INTEGER NOT NULL, next_id INTEGER NOT NULL);
       INSERT OR IGNORE INTO counter VALUES (1, 0, 1);
     `);
+  }
+
+  knows(pass) { return this.logins.knows(pass); }
+
+  login(call, body, key) {
+    switch (call) {
+      case "POST /v1/login": return this.logins.signIn(body);
+      case "POST /v1/password": return this.logins.change(body, key);
+      case "DELETE /v1/password": return this.logins.remove();
+      default: return this.logins.signOut(key);
+    }
   }
 
   call(method, target, body) {

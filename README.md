@@ -48,11 +48,13 @@ wrangler login
 
 In the app, open Settings, tap **Connect a server** and paste the line.
 
+To sign in on other devices without the token, tap **Set a username and password** on a connected phone. The other device then needs the server's address, the username and the password. Each device gets its own key, and gives it back when you disconnect. A new password signs the other devices out. The server keeps only hashes of the password and the keys, and makes everyone wait after five wrong tries in a row.
+
 `deploy.sh` makes an access token on its first run. The token and the server's address are kept in `~/Library/Application Support/TooD`, outside this repository. Anyone with the token can read and change the whole list, so keep it private. A server holds one person's list.
 
 ### API
 
-Send the token as `Authorization: Bearer …`. Bodies are JSON.
+Send the token, or the key from `/v1/login`, as `Authorization: Bearer …`. Bodies are JSON.
 
 | Call | What it does |
 |---|---|
@@ -62,6 +64,9 @@ Send the token as `Authorization: Bearer …`. Bodies are JSON.
 | `POST /v1/tasks/{id}/complete` | Complete a task |
 | `GET /v1/projects`, `POST /v1/projects`, `DELETE /v1/projects/{id}` | Projects |
 | `GET /v1/sections`, `POST /v1/projects/{id}/sections`, `DELETE /v1/sections/{id}` | Sections |
+| `POST /v1/login` | Sign in with `{"name": "…", "password": "…"}`; gives `{"token": "…"}`. Needs no token |
+| `POST /v1/password`, `DELETE /v1/password` | Set the username and password, or turn them off |
+| `POST /v1/logout` | Give a device's key back |
 | `POST /v1/sync` | What the app uses: sends changes and gets news |
 
 Days are counted from 1 January 1970, so 20812 is 25 December 2026.

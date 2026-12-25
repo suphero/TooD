@@ -1,0 +1,277 @@
+/// Connecting to a server: its address first, then a username and password, or its token.
+/// The password is never saved; the server answers it with a key for this device alone.
+namespace tood_app
+
+/// What the popup's field takes while `TooD.pairing` holds.
+@derive(Copy)
+pub enum SignIn { Address, Name, Password, NewName, NewPassword }
+
+@derive(Copy)
+pub enum CallKind { Nothing, SignIn, NewPassword, SignOut }
+
+/// A request that is not a sync; `ask` sends it first.
+pub struct Call {
+    kind: CallKind
+    url: str
+    token: str
+    body: str
+}
+
+@derive(std.Json)
+struct Login {
+    name: str
+    password: str
+}
+
+@derive(std.Json)
+struct Pass { token: str = "" }
+
+/// The shortest token; a username is never this long, so one field can take either.
+const TOKEN_LEN: u64 = 32
+
+/// Whether what is typed must not be read by someone looking on.
+pub fn TooD.secret(a: TooD) -> bool { a.pairing && a.step is .Password }
+
+/// For the phone's keyboard: 0 is ordinary text, 1 is signing in, 2 is a password.
+pub fn TooD.privacy(a: TooD) -> u32 {
+    if !a.pairing { 0 } else if a.step is .Password || a.step is .NewPassword { 2 } else { 1 }
+}
+
+/// The look of the text field. A password takes its place there but is not drawn; `sign_note` counts it.
+pub fn TooD.entry_look(a: TooD, draft: str) -> ui.Style {
+    let look = entry_style(draft.is_empty(), a.paint)
+    if a.secret() && !draft.is_empty() { look.color = .Some(ui.Color.clear()) }
+    look
+}
+
+pub fn TooD.sign_title(a: TooD) -> str {
+    match a.step {
+        .Address => "Connect a server"
+        .Name => "Sign in"
+        .Password => "Password"
+        .NewName => "Choose a username"
+        .NewPassword => "Choose a password"
+    }
+}
+
+pub fn TooD.sign_button(a: TooD) -> str {
+    match a.step { .Address => "Next", .Name => "Next", .Password => "Sign in", .NewName => "Next", .NewPassword => "Save" }
+}
+
+pub fn TooD.sign_hint(a: TooD) -> str {
+    match a.step {
+        .Address => "https://address"
+        .Name => "Username or token"
+        .Password => "Password"
+        .NewName => "Username"
+        .NewPassword => "At least 10 characters"
+    }
+}
+
+pub fn TooD.sign_note(a: TooD) -> str {
+    match a.step {
+        .Address => "Or paste the whole line that cloud/pair.sh copied."
+        .Name => "For ${host(a.address)}."
+        .Password => {
+            let n = letters(a.draft)
+            if n == 0 { return "For ${a.name} on ${host(a.address)}." }
+            let dots = ""
+            for _ in 0..std.num.min(n, 24) { dots.push("•") }
+            "$dots  $n typed"
+        }
+        .NewName => "One word. You sign in with it on your other devices."
+        .NewPassword => "Your other devices will have to sign in again."
+    }
+}
+
+/// Takes what was typed at this step. What cannot be used stays in the field, with a note.
+pub fn TooD.sign_step(mut a: TooD) {
+    if !(a.called is .Nothing) || a.call.is_some() { return }
+    let text = a.draft.trim().clone()
+    match a.step {
+        .Address => {
+            if a.pair(text) {
+                a.close_popup()
+                return
+            }
+            let address = if text.contains("://") { text.clone() } else { "https://$text" }
+            if text.contains(" ") || !text.contains(".") && !text.contains("localhost") {
+                a.note = "That is not an address. It looks like https://tood.example.dev"
+                return
+            }
+            if !safe(address) {
+                a.note = "Without https a password could be read on the way."
+                return
+            }
+            a.address = if address.ends_with("/") { address[0..address.len() - 1].clone() } else { address }
+            a.next_step(.Name)
+        }
+        .Name => {
+            if text.is_empty() || text.contains(" ") { return }
+            if text.len() >= TOKEN_LEN {
+                if a.pair("${a.address} $text") { a.close_popup() }
+                return
+            }
+            a.name = text
+            a.next_step(.Password)
+        }
+        .Password => {
+            if a.draft.is_empty() { return }
+            a.request(.SignIn, "${a.address}/v1/login", "", std.json.encode(Login { name: a.name.clone(), password: a.draft.clone() }))
+            a.draft = ""
+            a.note = "Signing in…"
+        }
+        .NewName => {
+            if text.is_empty() { return }
+            if text.contains(" ") || text.len() >= TOKEN_LEN {
+                a.note = "The username must be one short word."
+                return
+            }
+            a.name = text
+            a.next_step(.NewPassword)
+        }
+        .NewPassword => {
+            if letters(a.draft) < 10 {
+                a.note = "The password needs at least 10 characters."
+                return
+            }
+            let body = std.json.encode(Login { name: a.name.clone(), password: a.draft.clone() })
+            a.request(.NewPassword, "${a.store.server}/v1/password", a.store.token.clone(), body)
+            a.draft = ""
+            a.note = "Saving…"
+        }
+    }
+}
+
+priv fn TooD.next_step(mut a: TooD, step: SignIn) {
+    a.step = step
+    a.draft = ""
+    a.note = ""
+}
+
+priv fn TooD.request(mut a: TooD, kind: CallKind, url: str, token: str, body: str) {
+    a.call = .Some(Call { kind, url: url.clone(), token: token.clone(), body: body.clone() })
+}
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// Passwords go only over https, or to this machine itself.
+priv fn safe(address: str) -> bool {
+    address.starts_with("https://") || address.starts_with("http://127.0.0.1") || address.starts_with("http://localhost")
+}
+
+/// Tells the server to forget this device's key, if it got one by signing in.
+pub fn TooD.sign_out(mut a: TooD) {
+    if a.store.token.starts_with("p_") { a.request(.SignOut, "${a.store.server}/v1/logout", a.store.token.clone(), "{}") }
+}
+
+/// The answer to a `Call`: a three-digit status and the body.
+pub fn TooD.called_back(mut a: TooD, reply: str) {
+    let kind = a.called
+    a.called = .Nothing
+    match kind {
+        .Nothing => {}
+        .SignOut => {}
+        .SignIn => {
+            let pass = if reply.starts_with("200") {
+                std.json.decode<Pass>(reply[3..reply.len()]) catch { std.json.Bad { .. } => Pass {} }
+            } else { Pass {} }
+            // The popup was closed in the meantime: the key is not wanted any more.
+            if !a.pairing {
+                if !pass.token.is_empty() { a.request(.SignOut, "${a.address}/v1/logout", pass.token, "{}") }
+                return
+            }
+            let name = a.name.clone()
+            if a.pair("${a.address} ${pass.token}") {
+                a.store.user = name
+                a.close_popup()
+            } else { a.note = trouble(reply, "Wrong username or password.") }
+        }
+        .NewPassword => {
+            if reply.starts_with("204") {
+                a.store.user = a.name.clone()
+                a.dirty = true
+                if a.pairing { a.close_popup() }
+            } else { a.note = trouble(reply, "This device was signed out. Connect again.") }
+        }
+    }
+}
+
+priv fn trouble(reply: str, refused: str) -> str {
+    if reply.starts_with("401") { return refused.clone() }
+    if reply.starts_with("429") { return "Too many wrong tries. Wait a few minutes." }
+    if reply.starts_with("404") { return "This server is too old for passwords. Use its token." }
+    if reply.starts_with("400") { return "The server did not accept that name or password." }
+    "Server not reached. Try again."
+}
+
+const KEY: str = "p_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn type_in(mut a: TooD, text: str) {
+    a.draft = text.clone()
+    a.sign_step()
+}
+
+test "signing in asks for one thing at a time and keeps no password" {
+    let a = TooD { store: tood.Store {}, today: 1, popup: true, pairing: true }
+    type_in(mut a, "nonsense")
+    assert a.step is .Address && !a.note.is_empty()
+    type_in(mut a, "http://tood.example.dev")
+    assert a.step is .Address && a.note.contains("https")
+    type_in(mut a, "tood.example.dev/")
+    assert a.step is .Name && a.address == "https://tood.example.dev"
+    type_in(mut a, "ada")
+    assert a.step is .Password && a.privacy() == 2 && a.secret()
+    a.draft = " my pass word "
+    assert a.sign_note().contains("14 typed") && !a.sign_note().contains("pass")
+    a.sign_step()
+    assert a.draft.is_empty()
+    a.ask(100)
+    let out = std.json.decode<Outbox>(a.take_outbox())?
+    assert out.url == "https://tood.example.dev/v1/login" && out.token.is_empty()
+    assert std.json.decode<Login>(out.body)?.password == " my pass word "
+    a.answer("401{}")
+    assert a.pairing && a.note == "Wrong username or password." && a.store.server.is_empty()
+    type_in(mut a, "right")
+    a.ask(103)
+    assert !a.take_outbox().is_empty()
+    a.answer("200{\"token\":\"$KEY\"}")
+    assert !a.popup && a.store.server == "https://tood.example.dev" && a.store.token == KEY && a.store.user == "ada"
+    assert !a.store.save().contains("right")
+    a.ask(105)
+    assert std.json.decode<Outbox>(a.take_outbox())?.url.ends_with("/v1/sync")
+}
+
+test "a token works in the same field, and leaving gives a device's key back" {
+    let a = TooD { store: tood.Store {}, today: 1, popup: true, pairing: true }
+    type_in(mut a, "https://tood.example.dev")
+    type_in(mut a, KEY)
+    assert !a.popup && a.store.token == KEY && a.store.user.is_empty()
+    a.disconnect()
+    a.ask(200)
+    let out = std.json.decode<Outbox>(a.take_outbox())?
+    assert out.url == "https://tood.example.dev/v1/logout" && out.token == KEY
+    a.answer("204")
+    a.ask(300)
+    assert a.take_outbox().is_empty() && a.store.token.is_empty()
+}
+
+test "a new password is sent with this device's key" {
+    let a = TooD { store: tood.Store {}, today: 1 }
+    assert a.pair("https://tood.example.dev $KEY")
+    a.popup = true
+    a.pairing = true
+    a.step = .NewName
+    type_in(mut a, "ada")
+    type_in(mut a, "short")
+    assert a.step is .NewPassword && a.call.is_none()
+    type_in(mut a, "long enough")
+    a.ask(100)
+    assert std.json.decode<Outbox>(a.take_outbox())?.token == KEY
+    a.answer("204")
+    assert a.store.user == "ada" && !a.popup
+}
