@@ -4,7 +4,7 @@
 #   ios/run.sh --device ["name"]   on a real iPhone (default: the one on the cable)
 set -eu
 cd "$(dirname "$0")/.."
-id=com.example.helloblood
+id=com.tood
 if [ "${1:-}" = --device ]; then
     device=${2:-}
     sdk=iphoneos blood_target=ios-arm64 triple=arm64-apple-ios17.4 out=build/device

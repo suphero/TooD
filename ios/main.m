@@ -159,7 +159,7 @@ enum { SyncAsk = 7001, SyncReply = 7002, OpenTask = 7003, Look = 7004, Glass = 7
 @property(nonatomic, copy) void (^after)(void);
 @end
 
-static NSString *const BackgroundSync = @"com.example.helloblood.sync";
+static NSString *const BackgroundSync = @"com.tood.sync";
 
 @implementation Sync
 + (Sync *)shared {

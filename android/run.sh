@@ -47,4 +47,4 @@ if ! "$adb" get-state >/dev/null 2>&1; then
     exit 1
 fi
 "$adb" install -r "$out/TooD.apk"
-"$adb" shell am start -n com.example.helloblood/.MainActivity
+"$adb" shell am start -n com.tood/.MainActivity

@@ -21,7 +21,7 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.example.helloblood</string>
+	<string>com.tood</string>
 	<key>CFBundleName</key>
 	<string>TooD</string>
 	<key>CFBundlePackageType</key>
@@ -40,7 +40,7 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.example.helloblood.sync</string>
+		<string>com.tood.sync</string>
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>

@@ -34,7 +34,7 @@ blood test                    # the tests of the app, the shared code and the se
 
 iPhone needs iOS 17.4 or later. The Mac needs macOS 15 or later and Apple silicon. Android needs version 9 or later, 64-bit ARM and Vulkan 1.1.
 
-The app id is `com.example.helloblood`. To ship your own build, change it in `ios/` and `android/`.
+The app id is `com.tood`. To ship your own build, change it in `ios/`, `android/` and `mac/`.
 
 ## Sync server
 
