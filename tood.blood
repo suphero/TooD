@@ -31,6 +31,8 @@ pub struct TooD {
     /// Upcoming's first day if it is after today, the first day in its strip, and the open month (calendar.blood).
     from: i64 = -1
     strip: i64 = -1
+    /// The day at the top of Upcoming's list, marked in the strip.
+    at: i64 = -1
     month: i64 = -1
     /// The popup with the text field is open, and what it last said.
     popup: bool = false
@@ -309,6 +311,7 @@ pub fn TooD.update(mut a: TooD, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             a.jump = tood.NO_DAY
             a.from = tood.NO_DAY
             a.strip = tood.NO_DAY
+            a.at = tood.NO_DAY
             a.project = .None
             a.close_task()
         }

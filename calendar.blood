@@ -4,6 +4,9 @@ namespace tood_app
 /// The first day Upcoming lists.
 pub fn TooD.start(a: TooD) -> i64 { std.num.max(a.from, a.today) }
 
+/// The day that the list is scrolled to.
+pub fn TooD.day_at(a: TooD) -> i64 { std.num.max(a.at, a.start()) }
+
 pub fn month_first(day: i64) -> i64 { day - std.time.civil_from_days(day).day.to_i64() + 1 }
 
 priv fn month_later(first: i64, n: i64) -> i64 {
@@ -14,6 +17,7 @@ priv fn month_later(first: i64, n: i64) -> i64 {
 pub fn TooD.go_to(mut a: TooD, day: i64) {
     a.from = std.num.max(day, a.today)
     a.strip = a.from
+    a.at = a.from
     a.jump = a.from
     a.month = tood.NO_DAY
 }
@@ -29,7 +33,7 @@ pub fn TooD.toggle_month(mut a: TooD) {
     a.month = if a.month == tood.NO_DAY { month_first(std.num.max(a.strip, a.start())) } else { tood.NO_DAY }
 }
 
-/// Keeps the strip on the week that the list is scrolled to.
+/// Keeps the strip on the week that the list is scrolled to, and its mark on the day.
 pub fn TooD.follow_scroll<M>(mut a: TooD, mut w: ui.Scene<M>) {
     if !(a.tab is .Upcoming) || a.task != 0 || a.settings || a.jump != tood.NO_DAY { return }
     let .Some(list) = w.rect_of(list_id()) else { return }
@@ -40,7 +44,8 @@ pub fn TooD.follow_scroll<M>(mut a: TooD, mut w: ui.Scene<M>) {
         day += 1
     }
     let week = a.start() + (day - a.start()) / 7 * 7
-    if week != std.num.max(a.strip, a.start()) {
+    if day != a.day_at() || week != std.num.max(a.strip, a.start()) {
+        a.at = day
         a.strip = week
         w.invalidate()
     }
@@ -53,12 +58,12 @@ pub fn TooD.week(a: TooD, mut v: ui.View<Msg>) {
     v.col("week", ui.Box { pad: ui.Insets.xy(4.0, 4.0), style: whole }) { mut v =>
         a.month_head(mut v, if a.month == tood.NO_DAY { first } else { a.month }, true)
         if a.month != tood.NO_DAY {
-            a.month_days(mut v, a.month, tood.NO_DAY, false)
+            a.month_days(mut v, a.month, a.day_at(), false)
         } else {
             v.row("days", ui.Box { gap: 2.0 }) { mut v =>
                 for i in 0..7u64 {
                     let day = first + i.to_i64()
-                    a.day_cell(mut v, i, day, a.store.due_between(day, day).len(), true, false, .PickDay(day))
+                    a.day_cell(mut v, i, day, a.store.due_between(day, day).len(), true, day == a.day_at(), .PickDay(day))
                 }
             }
         }
