@@ -7,6 +7,11 @@ pub fn TooD.start(a: TooD) -> i64 { std.num.max(a.from, a.today) }
 /// The day that the list is scrolled to.
 pub fn TooD.day_at(a: TooD) -> i64 { std.num.max(a.at, a.start()) }
 
+/// The day marked in the strip: the one a held row would go to, else the one the list shows.
+priv fn TooD.marked(a: TooD) -> i64 {
+    if a.drag is .Some(d) && d.day != tood.NO_DAY { d.day } else { a.day_at() }
+}
+
 pub fn month_first(day: i64) -> i64 { day - std.time.civil_from_days(day).day.to_i64() + 1 }
 
 priv fn month_later(first: i64, n: i64) -> i64 {
@@ -63,7 +68,7 @@ pub fn TooD.week(a: TooD, mut v: ui.View<Msg>) {
             v.row("days", ui.Box { gap: 2.0 }) { mut v =>
                 for i in 0..7u64 {
                     let day = first + i.to_i64()
-                    a.day_cell(mut v, i, day, a.store.due_between(day, day).len(), true, day == a.day_at(), .PickDay(day))
+                    a.day_cell(mut v, i, day, a.store.due_between(day, day).len(), true, day == a.marked(), .PickDay(day))
                 }
             }
         }

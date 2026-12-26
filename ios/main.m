@@ -8,7 +8,7 @@
 - (BOOL)send:(uint32_t)kind mods:(uint32_t)mods a:(int32_t)a b:(int32_t)b text:(NSData *)text;
 @end
 
-enum { SyncAsk = 7001, SyncReply = 7002, OpenTask = 7003, Look = 7004, Glass = 7006, Tab = 7007, Add = 7008, Top = 7009, Pull = 7010 };
+enum { SyncAsk = 7001, SyncReply = 7002, OpenTask = 7003, Look = 7004, Glass = 7006, Tab = 7007, Add = 7008, Top = 7009, Pull = 7010, Hold = 7011 };
 
 // Turns Blood's list (reminders.blood) into notifications. iOS shows them even if the app is closed.
 @interface Reminders : NSObject <UNUserNotificationCenterDelegate>
@@ -286,6 +286,35 @@ enum { ScrollEvent = 6, BlurEvent = 12 };
 // Blood takes places and distances in 1/16 points.
 static int32_t sixteenths(CGFloat x) { return (int32_t)lround(x * 16); }
 
+// Holding a task picks it up, and it then follows the finger (drag.blood).
+@interface Lift : UILongPressGestureRecognizer <UIGestureRecognizerDelegate>
+@property(nonatomic) UIImpactFeedbackGenerator *tick;
+@end
+
+@implementation Lift
++ (void)on:(UIView *)surface {
+    Lift *l = [[Lift alloc] initWithTarget:nil action:nil];
+    [l addTarget:l action:@selector(moved)];
+    l.minimumPressDuration = 0.35;
+    l.delegate = l;
+    l.tick = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [surface addGestureRecognizer:l];
+}
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    uint64_t handle = [[self.view valueForKey:@"handle"] unsignedLongLongValue];
+    CGPoint p = [g locationInView:self.view];
+    return handle && tood_ios_row(handle, sixteenths(p.x), sixteenths(p.y));
+}
+- (void)moved {
+    CGPoint p = [self locationInView:self.view];
+    uint32_t step = 3;
+    if (self.state == UIGestureRecognizerStateBegan) { step = 0; [self.tick impactOccurred]; }
+    else if (self.state == UIGestureRecognizerStateChanged) step = 1;
+    else if (self.state == UIGestureRecognizerStateEnded) step = 2;
+    [(id)self.view send:Hold mods:step a:sixteenths(p.x) b:sixteenths(p.y) text:nil];
+}
+@end
+
 // iOS's own scrolling: momentum, the bounce at the ends, a touch that stops it. Blood's view only follows a
 // finger. This scroll view shows nothing; its gesture sits on Blood's view, and once a frame its offset
 // goes to the list under the finger.
@@ -545,6 +574,7 @@ API_AVAILABLE(ios(26.0))
     self.sync.surface = [self surfaceIn:self.window.rootViewController.view];
     [PasteBar addTo:self.sync.surface];
     self.glide = [Glide on:self.sync.surface];
+    [Lift on:self.sync.surface];
     self.glide.pulled = ^{ [Sync.shared ask]; };
     self.sync.reminders.surface = self.sync.surface;
     UNUserNotificationCenter.currentNotificationCenter.delegate = self.sync.reminders;

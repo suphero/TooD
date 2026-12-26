@@ -11,6 +11,7 @@ extern service Native {
     fn load(mut out: [u8]) -> u64 = "tood_mac_load"
     fn reply(mut out: [u8]) -> u64 = "tood_mac_reply"
     fn tapped(mut out: [u8]) -> u64 = "tood_mac_tapped"
+    fn drag(mut out: [u8]) -> u64 = "tood_mac_drag"
     fn save(json: [u8]) -> bool = "tood_mac_save"
     fn send(request: [u8]) = "tood_mac_send"
     fn remind(list: [u8], counts: [i32]) = "tood_mac_remind"
@@ -79,10 +80,16 @@ pub fn main() -> u8 {
                 r.invalidate_all()
                 r.wake_now()
             }
-            r.set_idle_wait_ms(if Native.visible() { 250 } else { 1000 })
+            r.set_idle_wait_ms(if m.is_holding() { 8 } else if Native.visible() { 250 } else { 1000 })
             if r.find_slot(ui.app.MAIN) is .Some(ix) {
                 let now = r.now_ns()
                 if r.take_slot(ix) is .Some(slot) {
+                    loop {
+                        let words = read() { mut out => Native.drag(mut out) }
+                        if words.is_empty() { break }
+                        m.hold(mut slot.session.scene, words)
+                        slot.session.invalidate()
+                    }
                     if m.follow(mut slot.session.scene, now) { slot.session.invalidate() }
                     r.restore_slot(ix, move slot)
                 }

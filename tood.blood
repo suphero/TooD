@@ -34,6 +34,8 @@ pub struct TooD {
     /// The day at the top of Upcoming's list, marked in the strip.
     at: i64 = -1
     month: i64 = -1
+    /// The row that is being dragged (drag.blood).
+    drag: Option<Drag> = .None
     /// The popup with the text field is open, and what it last said.
     popup: bool = false
     note: str = ""
@@ -907,6 +909,7 @@ pub fn TooD.view(a: TooD, mut v: ui.View<Msg>, entry: (mut ui.View<Msg>) -> ()) 
         }
     }
     if a.popup { a.popup_over(mut v, entry) }
+    if a.drag.is_some() { a.held_row(mut v) }
     }
 }
 
@@ -1172,7 +1175,7 @@ priv fn TooD.rows_of(a: TooD, mut v: ui.View<Msg>, tasks: Vec<tood.Task>) {
     v.col("rows", ui.Box { style: whole }) { mut v =>
         let first = true
         for t in tasks {
-            a.row(mut v, t, first)
+            a.row(mut v, t, first, false)
             first = false
         }
     }
@@ -1201,13 +1204,15 @@ priv fn TooD.under_day(a: TooD, t: tood.Task) -> bool {
     a.task == 0 && !a.project.is_some() && t.due != tood.NO_DAY && ((a.tab is .Today && t.due == a.today) || a.tab is .Upcoming)
 }
 
-priv fn TooD.row(a: TooD, mut v: ui.View<Msg>, t: tood.Task, first: bool) {
+pub fn TooD.row(a: TooD, mut v: ui.View<Msg>, t: tood.Task, first: bool, lifted: bool) {
     let row = v.style(ui.Style { bg: .Some(sheet(a.paint)), pressed_bg: .Some(line(a.paint)) })
     let strip = v.style(ui.Style { bg: .Some(if t.priority < 4 { priority_color(a.paint, t.priority) } else { sheet(a.paint) }), radius: 2.0 })
-    let name = words(mut v, 17.0, ui.FACE_REGULAR, ink(a.paint))
+    // What is left behind of a held row is only a shadow of it.
+    let left = !lifted && a.drag is .Some(d) && d.id == t.id
+    let name = words(mut v, 17.0, ui.FACE_REGULAR, if left { line(a.paint) } else { ink(a.paint) })
     let late = t.due != tood.NO_DAY && t.due < a.today
-    let small = words(mut v, 14.0, ui.FACE_REGULAR, if late { ochre(a.paint) } else { faint(a.paint) })
-    let clock = words(mut v, 14.0, ui.FACE_SEMIBOLD, accent(a.paint))
+    let small = words(mut v, 14.0, ui.FACE_REGULAR, if left { line(a.paint) } else if late { ochre(a.paint) } else { faint(a.paint) })
+    let clock = words(mut v, 14.0, ui.FACE_SEMIBOLD, if left { line(a.paint) } else { accent(a.paint) })
     // The tick appears while the box is pressed.
     let done = v.style(ui.Style {
         bg: .Some(sheet(a.paint)), border: .Some(faint(a.paint)), border_w: 1.75, radius: 8.0

@@ -32,7 +32,7 @@ import org.bloodlang.ui.BloodView;
 public final class MainActivity extends Activity {
     private static final int VIEW_ID = 1;
     // Same numbers as sync.blood, which decides when to sync and with what.
-    private static final int SYNC_ASK = 7001, SYNC_REPLY = 7002, OPEN_TASK = 7003, LOOK = 7004, GO_BACK = 7005, PULL = 7010;
+    private static final int SYNC_ASK = 7001, SYNC_REPLY = 7002, OPEN_TASK = 7003, LOOK = 7004, GO_BACK = 7005, PULL = 7010, HOLD = 7011;
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private BloodView view;
@@ -114,9 +114,39 @@ public final class MainActivity extends Activity {
         look.run();
     }
 
+    private float downX, downY;
+    private boolean held;
+    private final Runnable hold = () -> { held = true; hold('0', downX, downY); };
+
+    /** Holding a task picks it up. Only Blood knows whether there is one, and then ignores the plain touches. */
+    private void follow(android.view.MotionEvent e, int act) {
+        if (act == android.view.MotionEvent.ACTION_DOWN) {
+            held = false;
+            downX = e.getX();
+            downY = e.getY();
+            clock.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout());
+        } else if (act == android.view.MotionEvent.ACTION_MOVE) {
+            if (held) hold('1', e.getX(), e.getY());
+            else if (Math.hypot(e.getX() - downX, e.getY() - downY) > android.view.ViewConfiguration.get(this).getScaledTouchSlop()) clock.removeCallbacks(hold);
+        } else {
+            clock.removeCallbacks(hold);
+            if (held) hold(act == android.view.MotionEvent.ACTION_UP ? '2' : '3', e.getX(), e.getY());
+            held = false;
+        }
+    }
+
+    private void hold(char step, float x, float y) {
+        int[] at = new int[2];
+        view.getLocationInWindow(at);
+        float dp = getResources().getDisplayMetrics().density;
+        String words = step + " " + Math.round((x - at[0]) / dp) + " " + Math.round((y - at[1]) / dp);
+        view.postEvent(HOLD, words.getBytes(StandardCharsets.UTF_8));
+    }
+
     /** A tap may have changed the look in the settings; Blood writes the choice a moment later. */
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) {
         int act = e.getActionMasked();
+        follow(e, act);
         if (act == android.view.MotionEvent.ACTION_DOWN) view.postEvent(PULL, new byte[] {'1'});
         if (act == android.view.MotionEvent.ACTION_UP || act == android.view.MotionEvent.ACTION_CANCEL) {
             view.postEvent(PULL, new byte[] {'0'});

@@ -14,7 +14,17 @@ pub fn Phone.open(snapshot: [u8], today: i64, random: u64) -> Phone {
 pub fn Phone.event(mut p: Phone, handle: u64, ev: ui.engine.HostEvent, reduce_motion: bool, text: [u8]) -> u32
     needs { ui.WindowHost } {
     p.surface.window.prefer(if reduce_motion { .Reduced } else { .Full })
-    if ev.kind == SYNC_ASK {
+    if ev.kind == HOLD {
+        // UIKit's long press: 0 begins, 1 moves, 2 lets go, 3 is interrupted.
+        let x = ev.a.to_f32() / 16.0
+        let y = ev.b.to_f32() / 16.0
+        match ev.mods {
+            0 => { let _ = p.app.pick_up(mut p.surface.window, x, y) }
+            1 => p.app.drag_to(mut p.surface.window, x, y)
+            2 => { let _ = p.app.drop_row(mut p.surface.window) }
+            _ => p.app.drag_off(mut p.surface.window)
+        }
+    } else if ev.kind == SYNC_ASK {
         let before = p.app.pulled
         p.app.ask(ev.t_ns / 1_000_000_000)
         if p.app.pulled != before { p.surface.window.invalidate() }
@@ -45,14 +55,17 @@ pub fn Phone.event(mut p: Phone, handle: u64, ev: ui.engine.HostEvent, reduce_mo
         ui.ios.route(mut p.surface.window, mut p.app, ev)
     }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_SCROLL { p.app.rising = false }
-    if ev.kind == ui.engine.EV_TICK { let _ = p.app.rise(mut p.surface.window, ev.t_ns, reduce_motion) }
+    if ev.kind == ui.engine.EV_TICK {
+        let _ = p.app.rise(mut p.surface.window, ev.t_ns, reduce_motion)
+        let _ = p.app.carry(mut p.surface.window, ev.t_ns)
+    }
     p.app.follow_jump(mut p.surface.window)
     p.app.follow_scroll(mut p.surface.window)
     if p.app.fit(p.surface.window.scroll_of(list_id()), p.surface.window.vp().h) { p.surface.window.invalidate() }
     p.surface.frame(p.app, handle)
     let budget: u32 = if p.surface.window.focused() == p.app.field() { MAX_TEXT } else { 0 }
     // 1 asks for the next frame.
-    p.surface.requests(budget, p.app.dirty && !p.app.broken) | (if p.app.rising { 1 } else { 0 })
+    p.surface.requests(budget, p.app.dirty && !p.app.broken) | (if p.app.rising || p.app.drag.is_some() { 1 } else { 0 })
 }
 
 @export("blood_ios_open")
@@ -114,6 +127,12 @@ pub fn ios_scroll(handle: u64, x: i32, y: i32, mut out: [i32]) -> bool {
     out[1] = (at.1 * 64.0).to_i32()
     out[2] = (at.2 * 64.0).to_i32()
     true
+}
+
+/// Whether holding a finger at a point, in 1/16 points, picks up a task.
+@export("tood_ios_row")
+pub fn ios_row(handle: u64, x: i32, y: i32) -> bool {
+    std.hot.with_box<Phone, bool>(handle) { p => p.app.has_row(p.surface.window, x.to_f32() / 16.0, y.to_f32() / 16.0) }
 }
 
 /// What the glass menu shows; see `TooD.chrome`.
@@ -320,6 +339,96 @@ test "the strip marks the day that the list is scrolled to" {
         let _ = tap(mut p, page_id().child("week").child("days").index(5), t)
         for i in 1..60u64 { let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, t + i * 16_000_000, "") }
         assert p.app.day_at() == 20817
+    }
+}
+
+priv fn held(mut p: Phone, step: u32, x: f32, y: f32, t_ns: u64) needs { ui.WindowHost } {
+    let ev = ui.engine.HostEvent { kind: HOLD, mods: step, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns }
+    let _ = p.event(0, ev, true, [])
+}
+
+test "a held task moves within its day, to another day and to a day in the strip, and a tap still opens" {
+    provide { ui.WindowHost } {
+        let store = tood.Store {}
+        for i in 1..=3u64 { store.put(tood.Task { id: i, title: "Task $i", due: 20812 }) }
+        store.put(tood.Task { id: 4, title: "Nine", due: 20812, minute: 540 })
+        store.put(tood.Task { id: 5, title: "Late", due: 20810 })
+        store.put(tood.Task { id: 6, title: "Ten", due: 20813, minute: 600 })
+        let p = Phone.open(std.bytes.of_str(store.save()), 20812, 5)
+        // Opening gives tasks that were never synced their own numbers, one after the other.
+        let base = p.app.store.tasks[0].id - 1
+        let t: u64 = 10_000_000
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 1200.0, t, "")
+        ui.dispatch(mut p.surface.window, mut p.app, .Show(.Upcoming))
+        let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, t, "")
+        // [task, its heading, target, the target's heading, whether to aim below its middle]
+        let moves: Vec<(u64, str, u64, str, bool)> = [
+            (3, "day 20812", 1, "day 20812", false), (5, "Overdue", 2, "day 20812", false), (1, "day 20812", 6, "day 20813", true),
+            (4, "day 20812", 6, "day 20813", true)
+        ]
+        let wants = ["4 3 1 2 ", "4 3 1 5 2 ", "4 3 5 2 ", "3 5 2 "]
+        for k in 0..moves.len() {
+            let m = moves[k].clone()
+            let .Some(from) = p.surface.window.rect_of(list_id().child(m.1).child("rows").index(base + m.0)) else { return assert false }
+            let .Some(to) = p.surface.window.rect_of(list_id().child(m.3).child("rows").index(base + m.2)) else { return assert false }
+            assert p.app.has_row(p.surface.window, from.x + 100.0, from.y + 20.0)
+            let _ = send(mut p, ui.engine.EV_DOWN, from.x + 100.0, from.y + 20.0, t, "")
+            held(mut p, 0, from.x + 100.0, from.y + 20.0, t)
+            assert p.app.drag.is_some()
+            held(mut p, 1, to.x + 100.0, to.y + (if m.4 { to.h - 4.0 } else { 4.0 }), t)
+            held(mut p, 2, to.x + 100.0, to.y + 4.0, t)
+            let _ = send(mut p, ui.engine.EV_UP, to.x + 100.0, to.y + 4.0, t, "")
+            for _i in 0..3u64 {
+                t += 16_000_000
+                let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, t, "")
+            }
+            assert p.app.drag.is_none() && p.app.task == 0 && p.app.dirty
+            let got = ""
+            for x in p.app.store.due_between(20812, 20812) { got.push("${x.id - base} ") }
+            assert got == wants[k]
+        }
+        let next = p.app.store.due_between(20813, 20813)
+        assert next.len() == 3 && next[0].id == base + 4 && next[0].minute == 540 && next[1].id == base + 6 && next[2].id == base + 1
+        // Over the strip's fifth day.
+        let .Some(from) = p.surface.window.rect_of(list_id().child("day 20812").child("rows").index(base + 2)) else { return assert false }
+        let .Some(cell) = p.surface.window.rect_of(page_id().child("week").child("days").index(4)) else { return assert false }
+        held(mut p, 0, from.x + 100.0, from.y + 20.0, t)
+        held(mut p, 1, cell.x + 5.0, cell.y + 5.0, t)
+        held(mut p, 2, cell.x + 5.0, cell.y + 5.0, t)
+        let .Some(i) = p.app.store.find(base + 2) else { return assert false }
+        assert p.app.store.tasks[i].due == 20816
+        // Interrupted, nothing moves; a tap opens the task as before.
+        held(mut p, 0, from.x + 100.0, from.y - 40.0, t)
+        held(mut p, 3, 0.0, 0.0, t)
+        assert p.app.drag.is_none()
+        t += 16_000_000
+        let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, t, "")
+        let _ = tap(mut p, list_id().child("day 20812").child("rows").index(base + 3).child("line").child("text"), t)
+        assert p.app.task == base + 3
+    }
+}
+
+test "a task held near the end of the list moves the list along" {
+    provide { ui.WindowHost } {
+        let store = tood.Store {}
+        for i in 0..40u64 { store.put(tood.Task { id: i + 1, title: "Task $i", due: 20812 + (i / 4).to_i64() }) }
+        let p = Phone.open(std.bytes.of_str(store.save()), 20812, 5)
+        let t: u64 = 10_000_000
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, t, "")
+        ui.dispatch(mut p.surface.window, mut p.app, .Show(.Upcoming))
+        let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, t, "")
+        let .Some(list) = p.surface.window.rect_of(list_id()) else { return assert false }
+        held(mut p, 0, list.x + 100.0, list.y + 70.0, t)
+        let .Some(d) = p.app.drag.clone() else { return assert false }
+        held(mut p, 1, list.x + 100.0, list.y + list.h - 20.0, t)
+        for _i in 0..180u64 {
+            t += 16_000_000
+            let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, t, "")
+        }
+        assert p.surface.window.scroll_of(list_id()) > 900.0
+        held(mut p, 2, 0.0, 0.0, t)
+        let .Some(i) = p.app.store.find(d.id) else { return assert false }
+        assert p.app.store.tasks[i].due > 20815
     }
 }
 

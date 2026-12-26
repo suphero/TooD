@@ -30,6 +30,8 @@ pub struct AndroidPhone {
     inside: bool = false
     /// How far the finger that is down has pulled the list past its top, in dp.
     tug: Option<f32> = .None
+    /// The finger that is down has picked up a task.
+    holding: bool = false
     /// A screen reader is on, and what it sees.
     reading: bool = false
     tree: Vec<u8> = []
@@ -128,6 +130,9 @@ pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEv
                 p.tug = .None
             }
             p.surface.inner.window.invalidate()
+        } else if ev.a == HOLD.to_i32() {
+            p.screen.app.hold(mut p.surface.inner.window, std.text.from_utf8_lossy(data))
+            p.holding = p.holding || p.screen.app.drag.is_some()
         } else if ev.a == GO_BACK.to_i32() {
             ui.dispatch(mut p.surface.inner.window, mut p.screen, .Back)
         } else if ev.a == OPEN_TASK.to_i32() {
@@ -149,10 +154,12 @@ pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEv
         p.screen.app.draft = p.screen.draft.value.clone()
         if !p.screen.app.draft.is_empty() { p.screen.app.note = "" }
         p.surface.inner.window.invalidate()
-    } else {
+    } else if !p.holding || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_TICK || ev.kind == ui.engine.EV_RESIZE {
+        // The rest of a touch that picked up a task is not for the list.
+        p.holding = p.holding && ev.kind != ui.engine.EV_DOWN
         ui.android.route(mut p.surface.inner.window, mut p.screen, ev)
     }
-    if ev.kind == ui.engine.EV_SCROLL && p.tug is .Some(far) && p.surface.inner.window.scroll_of(list_id()) <= 0.0 {
+    if ev.kind == ui.engine.EV_SCROLL && !p.holding && p.tug is .Some(far) && p.surface.inner.window.scroll_of(list_id()) <= 0.0 {
         let now = std.num.max(far + ev.b.to_f32() / 16.0, 0.0)
         p.tug = .Some(now)
         let stage: u64 = if now >= PULL_DP { 1 } else { 0 }
@@ -162,7 +169,10 @@ pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEv
         }
     }
     if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_SCROLL { p.screen.app.rising = false }
-    if ev.kind == ui.engine.EV_TICK { let _ = p.screen.app.rise(mut p.surface.inner.window, ev.t_ns, reduce_motion) }
+    if ev.kind == ui.engine.EV_TICK {
+        let _ = p.screen.app.rise(mut p.surface.inner.window, ev.t_ns, reduce_motion)
+        let _ = p.screen.app.carry(mut p.surface.inner.window, ev.t_ns)
+    }
     // Blood paints the hint in the text color.
     let dark = p.screen.app.paint.dark
     p.screen.draft.rgb = if p.screen.draft.value.is_empty() { editor_hint(dark) } else { editor_ink(dark) }
@@ -179,7 +189,7 @@ pub fn AndroidPhone.event(mut p: AndroidPhone, handle: u64, ev: ui.engine.HostEv
         if p.reading { p.tree = p.surface.project_reader([]) }
     }
     let editing: u32 = if p.surface.inner.window.focused() == id { 1 } else { 0 }
-    p.surface.requests(editing, false) | (if p.screen.app.rising { ui.android.REQ_WANTS_FRAME } else { 0 })
+    p.surface.requests(editing, false) | (if p.screen.app.rising || p.screen.app.drag.is_some() { ui.android.REQ_WANTS_FRAME } else { 0 })
 }
 
 test "every change is on disk at once, and a damaged file is never overwritten" {

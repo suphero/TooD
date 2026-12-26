@@ -3,6 +3,7 @@
 #import <UserNotifications/UserNotifications.h>
 
 bool tood_mac_visible(void);
+static void watchMouse(void);
 // The window is closed, and its Dock icon or a notification was clicked.
 static BOOL wanted;
 
@@ -99,6 +100,7 @@ static void retry(void) {
 
 void tood_mac_start(void) {
     replies = [NSMutableArray new];
+    watchMouse();
     notes = [TooDNotes new];
     center().delegate = notes;
     // Without this macOS slows the app down until it no longer syncs while the window is closed. The Mac may still sleep.
@@ -154,6 +156,40 @@ uint64_t tood_mac_reply(uint8_t *out, size_t len) {
 uint64_t tood_mac_tapped(uint8_t *out, size_t len) {
     uint64_t n = copy([tapped dataUsingEncoding:NSUTF8StringEncoding], out, len);
     if (n <= len) tapped = nil;
+    return n;
+}
+
+// The mouse dragging a row, as "step x y" (drag.blood). Blood gets the same events and is not disturbed.
+static NSMutableArray<NSString *> *drags;
+
+static void watchMouse(void) {
+    drags = [NSMutableArray new];
+    static NSPoint down;
+    static BOOL pressed, dragging;
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+                                          handler:^NSEvent *(NSEvent *e) {
+        NSView *page = e.window.contentView;
+        if (!page || e.window != mainWindow()) return e;
+        NSPoint p = [page convertPoint:e.locationInWindow fromView:nil];
+        if (!page.isFlipped) p.y = page.bounds.size.height - p.y;
+        NSString *(^say)(int, NSPoint) = ^(int step, NSPoint at) { return [NSString stringWithFormat:@"%d %ld %ld", step, lround(at.x), lround(at.y)]; };
+        if (e.type == NSEventTypeLeftMouseDown) { down = p; pressed = YES; dragging = NO; }
+        else if (e.type == NSEventTypeLeftMouseDragged && pressed) {
+            if (!dragging && hypot(p.x - down.x, p.y - down.y) > 6) { dragging = YES; [drags addObject:say(0, down)]; }
+            // Only the latest place counts.
+            if ([drags.lastObject hasPrefix:@"1"]) [drags removeLastObject];
+            if (dragging) [drags addObject:say(1, p)];
+        } else if (e.type == NSEventTypeLeftMouseUp) {
+            if (dragging) [drags addObject:say(2, p)];
+            pressed = dragging = NO;
+        }
+        return e;
+    }];
+}
+
+uint64_t tood_mac_drag(uint8_t *out, size_t len) {
+    uint64_t n = copy([drags.firstObject dataUsingEncoding:NSUTF8StringEncoding], out, len);
+    if (n && n <= len) [drags removeObjectAtIndex:0];
     return n;
 }
 

@@ -36,8 +36,10 @@ assert.ok(bad.status >= 400 && bad.status < 500, `bad JSON: ${bad.status}`);
 
 // Two phones: what one sends, the other gets, and a deletion travels too.
 const D = 2 ** 20;
-const first = await ok("POST", "/v1/sync", { seen: 0, tasks: [{ id: 3 * D + 1, title: "Robert'); DROP TABLE records;-- 🌱", edit: 5 }] });
+const first = await ok("POST", "/v1/sync", { seen: 0, tasks: [{ id: 3 * D + 1, title: "Robert'); DROP TABLE records;-- 🌱", place: 1536, edit: 5 }] });
 const other = await ok("POST", "/v1/sync", { seen: 0 });
+// The order that tasks were dragged into reaches the other devices.
+assert.equal(other.tasks.find((t) => t.id === 3 * D + 1).place, 1536);
 const got = other.tasks.find((x) => x.id === 3 * D + 1);
 assert.equal(got.title, "Robert'); DROP TABLE records;-- 🌱"); assert.equal(got.rev, first.seen);
 assert.equal((await ok("POST", "/v1/sync", { seen: other.seen })).tasks.length, 0);

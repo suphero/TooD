@@ -1,0 +1,198 @@
+/// Moving a task by holding and dragging its row, in Today and Upcoming. Each host says where the finger is.
+namespace tood_app
+
+pub struct Drag {
+    id: u64
+    /// The finger, and where in the row it took hold.
+    x: f32
+    y: f32
+    grab: f32
+    /// The row's place and size when it was picked up.
+    left: f32
+    width: f32
+    /// Where it would land: the day, or `NO_DAY` for nowhere, and the task it would stand above, or 0 for the end.
+    day: i64 = -1
+    before: u64 = 0
+    /// Height of the line that shows this, or -1 if a day in the week strip is meant.
+    line: f32 = -1.0
+    moved_at: u64 = 0
+}
+
+/// Where the row is held near the list's end, the list moves this many points a second.
+const CARRY_PT_S: f32 = 420.0
+const EDGE_PT: f32 = 56.0
+
+/// The rows under one heading of the list.
+priv fn TooD.rows_id(a: TooD, day: i64) -> ui.Id {
+    let name = if day < a.today { "Overdue" } else if a.tab is .Today { day_title(day, a.today) } else { "day $day" }
+    list_id().child(name).child("rows")
+}
+
+priv fn within(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+priv fn TooD.can_drag(a: TooD) -> bool {
+    !a.popup && !a.settings && !a.finished && a.task == 0 && a.project.is_none() && (a.tab is .Today || a.tab is .Upcoming)
+}
+
+/// The task whose row is at a point, with the row's place.
+priv fn TooD.row_at<M>(a: TooD, w: ui.Scene<M>, x: f32, y: f32) -> Option<(u64, ui.Rect)> {
+    if !a.can_drag() { return .None }
+    let .Some(list) = w.rect_of(list_id()) else { return .None }
+    if !within(list, x, y) { return .None }
+    let last = if a.tab is .Today { a.today } else { a.start() + 3650 }
+    for t in a.store.due_between(0, last) {
+        let .Some(r) = w.rect_of(a.rows_id(t.due).index(t.id)) else { continue }
+        if within(r, x, y) { return .Some((t.id, r)) }
+        if r.y > y { return .None }
+    }
+    .None
+}
+
+/// Whether a held finger would pick something up here.
+pub fn TooD.has_row<M>(a: TooD, w: ui.Scene<M>, x: f32, y: f32) -> bool { a.row_at(w, x, y).is_some() }
+
+/// Picks up the row at a point. The press that began there no longer opens or finishes the task.
+pub fn TooD.pick_up<M>(mut a: TooD, mut w: ui.Scene<M>, x: f32, y: f32) -> bool {
+    let .Some(found) = a.row_at(w, x, y) else { return false }
+    let r = found.1
+    let _ = w.eph.press_to(ui.Id { bits: 0 })
+    a.rising = false
+    a.drag = .Some(Drag { id: found.0, x, y, grab: y - r.y, left: r.x, width: r.w })
+    a.point_at(w)
+    w.invalidate()
+    true
+}
+
+pub fn TooD.drag_to<M>(mut a: TooD, mut w: ui.Scene<M>, x: f32, y: f32) {
+    let .Some(d) = a.drag.clone() else { return }
+    a.drag = .Some(Drag { x, y, ..d })
+    a.point_at(w)
+    w.invalidate()
+}
+
+/// Lets go. Returns whether the task moved.
+pub fn TooD.drop_row<M>(mut a: TooD, mut w: ui.Scene<M>) -> bool {
+    let .Some(d) = a.drag.clone() else { return false }
+    a.drag = .None
+    w.invalidate()
+    if d.day == tood.NO_DAY || !a.store.place(d.id, d.day, d.before) { return false }
+    a.dirty = true
+    true
+}
+
+pub fn TooD.drag_off<M>(mut a: TooD, mut w: ui.Scene<M>) {
+    if a.drag.is_some() { w.invalidate() }
+    a.drag = .None
+}
+
+/// The finger as "step x y" in points: 0 begins, 1 moves, 2 lets go, 3 is interrupted.
+pub fn TooD.hold<M>(mut a: TooD, mut w: ui.Scene<M>, words: str) {
+    let p = words.split(" ")
+    if p.len() != 3 { return }
+    let x = (std.num.parse_i64(p[1]) catch { _ => return }).to_f32()
+    let y = (std.num.parse_i64(p[2]) catch { _ => return }).to_f32()
+    if p[0] == "0" { let _ = a.pick_up(mut w, x, y) }
+    else if p[0] == "1" { a.drag_to(mut w, x, y) }
+    else if p[0] == "2" { let _ = a.drop_row(mut w) }
+    else { a.drag_off(mut w) }
+}
+
+/// Moves the list while the row is held near its end. True as long as a row is held.
+pub fn TooD.carry<M>(mut a: TooD, mut w: ui.Scene<M>, now_ns: u64) -> bool {
+    let .Some(d) = a.drag.clone() else { return false }
+    let past = if d.moved_at == 0 { 0.0 } else { std.num.min(now_ns.saturating_sub(d.moved_at).to_f32() / 1_000_000_000.0, 0.05) }
+    a.drag = .Some(Drag { moved_at: now_ns, ..d })
+    let .Some(list) = w.rect_of(list_id()) else { return true }
+    let low = list.y + list.h - (if a.glassy() { GLASS_PT } else { 0.0 })
+    // Above the list are the days of the strip.
+    let way: f32 = if d.y > low - EDGE_PT { 1.0 } else if d.y >= list.y && d.y < list.y + EDGE_PT { -1.0 } else { 0.0 }
+    if way == 0.0 || past == 0.0 { return true }
+    let .Some(range) = w.scroll_range(list.x + list.w / 2.0, list.y + list.h / 2.0) else { return true }
+    if w.eph.scroll_by(list_id(), way * CARRY_PT_S * past, range.most, now_ns) {
+        a.point_at(w)
+        w.invalidate()
+    }
+    true
+}
+
+/// Finds the day and the place that the finger points at.
+priv fn TooD.point_at<M>(mut a: TooD, w: ui.Scene<M>) {
+    let .Some(d) = a.drag.clone() else { return }
+    let to = Drag { day: tood.NO_DAY, before: 0, line: -1.0, ..d }
+    let .Some(i) = a.store.find(d.id) else { a.drag = .None; return }
+    let held = a.store.tasks[i].clone()
+    if a.tab is .Upcoming && a.month == tood.NO_DAY {
+        let first = std.num.max(a.strip, a.start())
+        for n in 0..7u64 {
+            let .Some(r) = w.rect_of(ui.key("screen").child("page").child("week").child("days").index(n)) else { break }
+            if within(r, d.x, d.y) {
+                to.day = first + n.to_i64()
+                a.drag = .Some(to)
+                return
+            }
+        }
+    }
+    if w.rect_of(list_id()) is .Some(list) && d.y >= list.y && d.y < list.y + list.h { a.point_in_list(w, held, mut to) }
+    a.drag = .Some(to)
+}
+
+priv fn TooD.point_in_list<M>(a: TooD, w: ui.Scene<M>, held: tood.Task, mut to: Drag) {
+    let day = a.today
+    let foot: f32 = 0.0
+    if a.tab is .Today {
+        // Everything below the late tasks is today, also while today is empty.
+        if w.rect_of(a.rows_id(a.today - 1)) is .Some(late) {
+            if to.y < late.y + late.h { return }
+            foot = late.y + late.h + 7.0
+        }
+    } else {
+        day = a.start()
+        loop {
+            let .Some(r) = w.rect_of(list_id().child("day $day")) else { return }
+            if to.y < r.y { return }
+            // The gap below a day still belongs to it.
+            if to.y < r.y + r.h + 14.0 {
+                foot = r.y + r.h
+                break
+            }
+            day += 1
+        }
+    }
+    let timed = held.minute != tood.NO_TIME
+    // A task with a time has one place in its day, so there is nothing to choose there.
+    if timed && held.due == day { return }
+    to.day = day
+    to.line = foot
+    for t in a.store.due_between(day, day) {
+        let .Some(r) = w.rect_of(a.rows_id(day).index(t.id)) else { continue }
+        let above = if timed { t.minute == tood.NO_TIME || t.minute > held.minute } else { t.minute == tood.NO_TIME && to.y < r.y + r.h / 2.0 }
+        if above && t.id != held.id {
+            to.before = t.id
+            to.line = r.y
+            return
+        }
+        to.line = r.y + r.h
+    }
+}
+
+/// The held row under the finger, and the line where it would land.
+pub fn TooD.held_row(a: TooD, mut v: ui.View<Msg>) {
+    let .Some(d) = a.drag.clone() else { return }
+    let .Some(i) = a.store.find(d.id) else { return }
+    // Over the strip the row hangs below the finger, so that the days stay readable.
+    let top = if d.day != tood.NO_DAY && d.line < 0.0 { d.y + 36.0 } else { d.y - d.grab }
+    let lifted = v.style(ui.Style {
+        bg: .Some(sheet(a.paint)), radius: 14.0, clip_children: true, border: .Some(line(a.paint)), border_w: 1.0
+        shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.26
+    })
+    v.col("held", ui.Box { h: .Fill, pad: ui.Insets { left: d.left, top: std.num.max(top, 0.0) } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(d.width), style: lifted }) { mut v => a.row(mut v, a.store.tasks[i], true, true) }
+    }
+    // Over the held row, which would hide it.
+    if d.day != tood.NO_DAY && d.line >= 0.0 {
+        let mark = v.style(ui.Style { bg: .Some(accent(a.paint)), radius: 1.5 })
+        v.col("landing", ui.Box { h: .Fill, pad: ui.Insets { left: d.left, top: std.num.max(d.line - 1.5, 0.0) } }) { mut v =>
+            v.rect("line", ui.Box { w: .Fixed(d.width), h: .Fixed(3.0), style: mark })
+        }
+    }
+}

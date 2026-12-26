@@ -16,6 +16,7 @@ pub const TAB: u32 = 7007
 pub const ADD: u32 = 7008
 pub const TOP: u32 = 7009
 pub const PULL: u32 = 7010
+pub const HOLD: u32 = 7011
 
 /// Today and the midnights after it for which the number on the icon is set ahead.
 pub const DAYS_AHEAD: u64 = 8

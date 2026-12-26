@@ -50,8 +50,14 @@ pub fn Mac.follow(mut m: Mac, mut w: ui.Scene<Msg>, now_ns: u64) -> bool {
     m.app.follow_jump(mut w)
     m.app.follow_scroll(mut w)
     if m.app.fit(w.scroll_of(list_id()), w.vp().h) { w.invalidate() }
-    m.app.rise(mut w, now_ns, false)
+    let held = m.app.carry(mut w, now_ns)
+    m.app.rise(mut w, now_ns, false) || held
 }
+
+/// The mouse dragging in the list; see `TooD.hold`.
+pub fn Mac.hold(mut m: Mac, mut w: ui.Scene<Msg>, words: str) { m.app.hold(mut w, words) }
+
+pub fn Mac.is_holding(m: Mac) -> bool { m.app.drag.is_some() }
 
 pub fn Mac.is_shown(m: Mac) -> bool { m.shown }
 
