@@ -181,7 +181,9 @@ pub fn TooD.follow_jump<M>(mut a: TooD, mut w: ui.Scene<M>) {
     let .Some(list) = w.rect_of(list_id()) else { return }
     let .Some(range) = w.scroll_range(list.x + list.w / 2.0, list.y + list.h / 2.0) else { return }
     // The first day may only now be coming to the list, and has no place yet.
-    let by = if day == a.start() { -w.scroll_of(list_id()) } else {
+    // Today is not at the top when late tasks are above it.
+    let place = w.rect_of(list_id().child("day $day"))
+    let by = if day == a.start() && (day != a.today || place.is_none()) { -w.scroll_of(list_id()) } else {
         let .Some(to) = w.rect_of(list_id().child("day $day")) else { return }
         to.y - list.y
     }
@@ -1032,7 +1034,9 @@ priv fn TooD.summary(a: TooD) -> str {
         }
         .Upcoming => {
             let n = a.store.due_between(a.today, a.today + 6).len()
-            if n == 0 { "Nothing in the next 7 days" } else { "$n in the next 7 days" }
+            let late = a.store.due_between(0, a.today - 1).len()
+            let week = if n == 0 { "Nothing in the next 7 days" } else { "$n in the next 7 days" }
+            if late == 0 { week } else { "$week · $late overdue" }
         }
         .Projects => "Everything, by where it belongs"
         .Search => "Tasks, projects and labels"
@@ -1096,6 +1100,11 @@ priv fn TooD.list(a: TooD, mut v: ui.View<Msg>) {
             if late.is_empty() && now.is_empty() { empty_page(mut v, a.paint, "Your day is clear", "Tap + to add a task. A time like 6pm also sets a reminder.") }
         }
         .Upcoming => {
+            // Late tasks come first, unless the list was moved to a later week.
+            if a.start() == a.today {
+                let late = a.store.due_between(0, a.today - 1)
+                if !late.is_empty() { a.group(mut v, "Overdue", some_of(mut room, late.clone())) }
+            }
             // Every day is there, also a free one; `fit` adds more as the list is scrolled.
             let all = a.store.due_between(a.start(), a.start() + 3650)
             let i: u64 = 0

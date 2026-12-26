@@ -273,6 +273,26 @@ test "Upcoming shows every day at once, and a tapped day is scrolled to" {
     }
 }
 
+test "Upcoming starts with the late tasks, and today can still be scrolled to" {
+    provide { ui.WindowHost } {
+        let store = tood.Store {}
+        for i in 0..20u64 { store.put(tood.Task { id: store.fresh_id(), title: "Late $i", due: 20805 }) }
+        for i in 0..30u64 { store.put(tood.Task { id: store.fresh_id(), title: "Task $i", due: 20812 + (i / 6).to_i64() }) }
+        let p = Phone.open(std.bytes.of_str(store.save()), 20812, 5)
+        let _ = send(mut p, ui.engine.EV_RESIZE, 390.0, 760.0, 10_000_000, "")
+        ui.dispatch(mut p.surface.window, mut p.app, .Show(.Upcoming))
+        let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 20_000_000, "")
+        let .Some(list) = p.surface.window.rect_of(list_id()) else { return assert false }
+        let .Some(before) = p.surface.window.rect_of(list_id().child("day 20812")) else { return assert false }
+        // Twenty late rows are above today.
+        assert before.y - list.y > 800.0
+        let _ = tap(mut p, page_id().child("week").child("days").index(0), 30_000_000)
+        for i in 1..200u64 { let _ = send(mut p, ui.engine.EV_TICK, 0.0, 0.0, 30_000_000 + i * 16_000_000, "") }
+        let .Some(day) = p.surface.window.rect_of(list_id().child("day 20812")) else { return assert false }
+        assert std.num.max(day.y - list.y, list.y - day.y) < 2.0
+    }
+}
+
 test "a long list draws only a part, and scrolling still reaches its end" {
     provide { ui.WindowHost } {
         let p = Phone.open([], 20812, 5)
